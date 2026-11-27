@@ -7,12 +7,20 @@ const AuditLog = require('../models/AuditLog');
 
 // @desc    Get all users with search, role filter & pagination
 // @route   GET /api/users
-// @access  Private/Admin
+// @access  Private/Admin/Superadmin
 exports.getUsers = async (req, res, next) => {
   try {
     const { search, role, status, page = 1, limit = 10 } = req.query;
 
     const query = {};
+
+    // If request is from superadmin, they only manage admin accounts
+    if (req.user.role === 'superadmin') {
+      query.role = 'admin';
+    } else {
+      // Regular admin shouldn't see or edit superadmin accounts
+      query.role = { $ne: 'superadmin' };
+    }
 
     if (search) {
       query.$or = [
@@ -22,7 +30,7 @@ exports.getUsers = async (req, res, next) => {
       ];
     }
 
-    if (role && role !== 'all') {
+    if (req.user.role !== 'superadmin' && role && role !== 'all') {
       query.role = role;
     }
 
@@ -52,11 +60,11 @@ exports.getUsers = async (req, res, next) => {
 
 // @desc    Get single user by ID
 // @route   GET /api/users/:id
-// @access  Private (Admin or Self)
+// @access  Private (Admin, Superadmin or Self)
 exports.getUserById = async (req, res, next) => {
   try {
-    // Only admin or the user themselves can view their full user record
-    if (req.user.role !== 'admin' && req.user.id !== req.params.id) {
+    // Only superadmin, admin or the user themselves can view their full user record
+    if (!['superadmin', 'admin'].includes(req.user.role) && req.user.id !== req.params.id) {
       return res.status(403).json({ success: false, message: 'Unauthorized access to user profile.' });
     }
 
@@ -113,6 +121,22 @@ exports.createUser = async (req, res, next) => {
       return res.status(400).json({
         success: false,
         message: 'Name, email, password, and role are required fields.'
+      });
+    }
+
+    // Superadmin is only allowed to create Admin users
+    if (req.user.role === 'superadmin' && role !== 'admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Superadmin is only authorized to create and manage Admin accounts.'
+      });
+    }
+
+    // Regular admin cannot create a superadmin
+    if (req.user.role === 'admin' && role === 'superadmin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Admin cannot create a Superadmin account.'
       });
     }
 
@@ -205,7 +229,30 @@ exports.updateUser = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }
 
+    // Prevent updating accounts outside superadmin boundary
+    if (req.user.role === 'superadmin' && user.role !== 'admin' && req.user.id !== user._id.toString()) {
+      return res.status(403).json({
+        success: false,
+        message: 'Superadmin can only manage Admin accounts.'
+      });
+    }
+
+    // Regular admin cannot modify superadmin
+    if (req.user.role === 'admin' && user.role === 'superadmin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Admin cannot modify Superadmin accounts.'
+      });
+    }
+
     // Prevent admin from deactivating or demoting themselves
+    if (req.user.role === 'superadmin' && user.role !== 'admin') {
+      return res.status(403).json({ success: false, message: 'Superadmin can only toggle status for Admin accounts.' });
+    }
+    if (req.user.role === 'admin' && user.role === 'superadmin') {
+      return res.status(403).json({ success: false, message: 'Admin cannot modify Superadmin status.' });
+    }
+
     if (req.user.id === user._id.toString()) {
       if (status && status !== 'active') {
         return res.status(400).json({
@@ -213,10 +260,10 @@ exports.updateUser = async (req, res, next) => {
           message: 'You cannot deactivate your own administrative account.'
         });
       }
-      if (role && role !== 'admin') {
+      if (role && role !== user.role) {
         return res.status(400).json({
           success: false,
-          message: 'You cannot change your own administrator role.'
+          message: 'You cannot change your own role.'
         });
       }
     }
@@ -289,6 +336,13 @@ exports.adminResetPassword = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }
 
+    if (req.user.role === 'superadmin' && user.role !== 'admin' && req.user.id !== user._id.toString()) {
+      return res.status(403).json({ success: false, message: 'Superadmin can only reset passwords for Admin accounts.' });
+    }
+    if (req.user.role === 'admin' && user.role === 'superadmin') {
+      return res.status(403).json({ success: false, message: 'Admin cannot reset password for Superadmin.' });
+    }
+
     user.password = newPassword;
     await user.save();
 
@@ -318,6 +372,13 @@ exports.toggleUserStatus = async (req, res, next) => {
     const user = await User.findById(req.params.id);
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    if (req.user.role === 'superadmin' && user.role !== 'admin') {
+      return res.status(403).json({ success: false, message: 'Superadmin can only toggle status for Admin accounts.' });
+    }
+    if (req.user.role === 'admin' && user.role === 'superadmin') {
+      return res.status(403).json({ success: false, message: 'Admin cannot modify Superadmin status.' });
     }
 
     if (req.user.id === user._id.toString()) {
@@ -424,6 +485,13 @@ exports.deleteUser = async (req, res, next) => {
     const user = await User.findById(req.params.id);
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    if (req.user.role === 'superadmin' && user.role !== 'admin') {
+      return res.status(403).json({ success: false, message: 'Superadmin can only delete Admin accounts.' });
+    }
+    if (req.user.role === 'admin' && user.role === 'superadmin') {
+      return res.status(403).json({ success: false, message: 'Admin cannot delete Superadmin accounts.' });
     }
 
     if (user._id.toString() === req.user.id.toString()) {

@@ -7,6 +7,8 @@ const Appointment = require('../models/Appointment');
 const Prescription = require('../models/Prescription');
 const MedicalRecord = require('../models/MedicalRecord');
 const LabRequest = require('../models/LabRequest');
+const Bed = require('../models/Bed');
+const BedAllocationHistory = require('../models/BedAllocationHistory');
 const AuditLog = require('../models/AuditLog');
 
 // @desc    Get all patients with search & pagination (Admin, Doctor)
@@ -298,7 +300,9 @@ exports.getPatientDashboard = async (req, res, next) => {
       allLabRequests,
       allPrescriptions,
       allMedicalRecords,
-      patientProfile
+      patientProfile,
+      activeBed,
+      admissionHistory
     ] = await Promise.all([
       Appointment.find({ patient: patientUserId })
         .populate({
@@ -316,7 +320,26 @@ exports.getPatientDashboard = async (req, res, next) => {
       MedicalRecord.find({ patient: patientUserId })
         .populate('doctor', 'name')
         .sort({ recordedDate: -1 }),
-      PatientProfile.findOne({ user: patientUserId })
+      PatientProfile.findOne({ user: patientUserId }),
+      Bed.findOne({
+        status: 'occupied',
+        $or: [
+          { currentPatient: patientUserId },
+          { patientName: { $regex: new RegExp(`^${patient.name.trim()}$`, 'i') } }
+        ]
+      })
+        .populate('department', 'name code location floor headOfDepartment')
+        .populate('attendingDoctor', 'name email phone'),
+      BedAllocationHistory.find({
+        $or: [
+          { patient: patientUserId },
+          { patientName: { $regex: new RegExp(`^${patient.name.trim()}$`, 'i') } }
+        ]
+      })
+        .populate('bed', 'bedNumber wardType roomNumber floor')
+        .populate('transferredToBed', 'bedNumber wardType roomNumber floor')
+        .populate('attendingDoctor', 'name specialization')
+        .sort({ createdAt: -1 })
     ]);
 
     // Real stats
@@ -546,6 +569,8 @@ exports.getPatientDashboard = async (req, res, next) => {
       upcomingAppointments: upcomingAppointmentsList,
       recentActivity,
       assignedDoctors,
+      activeBed: activeBed || null,
+      admissionHistory: admissionHistory || [],
       recentLabReports: allLabRequests.slice(0, 6),
       recentPrescriptions: allPrescriptions.slice(0, 5)
     });

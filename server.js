@@ -28,8 +28,12 @@ app.use(
 );
 
 // CORS configuration
+const configuredClientUrls = process.env.CLIENT_URL
+  ? process.env.CLIENT_URL.split(',').map((url) => url.trim().replace(/\/$/, ''))
+  : ['http://localhost:5173'];
+
 const allowedOrigins = [
-  process.env.CLIENT_URL || 'http://localhost:5173',
+  ...configuredClientUrls,
   'http://localhost:5173',
   'http://127.0.0.1:5173'
 ];
@@ -107,6 +111,7 @@ app.use('/api/auth', require('./routes/authRoutes'));
 app.use('/api/users', require('./routes/userRoutes'));
 app.use('/api/doctors', require('./routes/doctorRoutes'));
 app.use('/api/departments', require('./routes/departmentRoutes'));
+app.use('/api/beds', require('./routes/bedRoutes'));
 app.use('/api/patients', require('./routes/patientRoutes'));
 app.use('/api/appointments', require('./routes/appointmentRoutes'));
 app.use('/api/lab', require('./routes/labRoutes'));

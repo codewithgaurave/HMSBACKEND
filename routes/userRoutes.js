@@ -23,16 +23,16 @@ router.put('/profile', updateUserProfile);
 
 router
   .route('/')
-  .get(authorize('admin'), getUsers)
-  .post(authorize('admin'), createUser);
+  .get(authorize('superadmin', 'admin'), getUsers)
+  .post(authorize('superadmin', 'admin'), createUser);
 
 router
   .route('/:id')
   .get(getUserById)
-  .put(authorize('admin'), updateUser)
-  .delete(authorize('admin'), deleteUser);
+  .put(authorize('superadmin', 'admin'), updateUser)
+  .delete(authorize('superadmin', 'admin'), deleteUser);
 
-router.patch('/:id/toggle-status', authorize('admin'), toggleUserStatus);
-router.patch('/:id/reset-password', authorize('admin'), adminResetPassword);
+router.patch('/:id/toggle-status', authorize('superadmin', 'admin'), toggleUserStatus);
+router.patch('/:id/reset-password', authorize('superadmin', 'admin'), adminResetPassword);
 
 module.exports = router;
