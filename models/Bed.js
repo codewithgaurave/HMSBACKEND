@@ -95,6 +95,17 @@ const bedSchema = new mongoose.Schema(
       type: String,
       trim: true,
       default: ''
+    },
+    // Multi-tenant: Belongs to specific Hospital Admin
+    hospitalAdmin: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null
+    },
+    createdBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null
     }
   },
   {

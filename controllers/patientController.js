@@ -19,12 +19,29 @@ exports.getAllPatients = async (req, res, next) => {
     const { search, page = 1, limit = 10 } = req.query;
 
     const userQuery = { role: 'patient' };
-    if (search) {
+
+    // Multi-tenant SaaS: If requested by Admin, only return patients created by or admitted under this Admin
+    if (req.user && req.user.role === 'admin') {
       userQuery.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { email: { $regex: search, $options: 'i' } },
-        { phone: { $regex: search, $options: 'i' } }
+        { hospitalAdmin: req.user.id },
+        { createdBy: req.user.id }
       ];
+    }
+
+    if (search) {
+      const searchCond = {
+        $or: [
+          { name: { $regex: search, $options: 'i' } },
+          { email: { $regex: search, $options: 'i' } },
+          { phone: { $regex: search, $options: 'i' } }
+        ]
+      };
+      if (userQuery.$or) {
+        userQuery.$and = [{ $or: userQuery.$or }, searchCond];
+        delete userQuery.$or;
+      } else {
+        userQuery.$or = searchCond.$or;
+      }
     }
 
     const skip = (Number(page) - 1) * Number(limit);

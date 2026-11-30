@@ -59,6 +59,12 @@ const userSchema = new mongoose.Schema(
       ref: 'User',
       default: null
     },
+    // Multi-tenant isolation: Links doctor, staff, patient to specific Hospital Admin
+    hospitalAdmin: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null
+    },
     // SuperAdmin Controlled Quotas / Limits for Admins
     quotas: {
       maxDoctors: {

@@ -22,20 +22,37 @@ exports.getUsers = async (req, res, next) => {
         query.role = 'admin';
       }
     } else {
-      // Regular admin shouldn't see superadmin or other admin accounts in User Management
+      // Regular admin shouldn't see superadmin or ANY admin accounts in User Management
+      // MULTI-TENANT SAAS: Admin only sees non-admin users belonging strictly to their own hospital administration
       query.role = { $nin: ['superadmin', 'admin'] };
+      query.$and = [
+        {
+          $or: [
+            { hospitalAdmin: req.user.id },
+            { createdBy: req.user.id }
+          ]
+        }
+      ];
+
+      // If a specific sub-role filter was requested (doctor, patient, lab), apply it safely
+      if (role && role !== 'all' && role !== 'admin' && role !== 'superadmin') {
+        query.role = role;
+      }
     }
 
     if (search) {
-      query.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { email: { $regex: search, $options: 'i' } },
-        { phone: { $regex: search, $options: 'i' } }
-      ];
-    }
-
-    if (req.user.role !== 'superadmin' && role && role !== 'all') {
-      query.role = role;
+      const searchCondition = {
+        $or: [
+          { name: { $regex: search, $options: 'i' } },
+          { email: { $regex: search, $options: 'i' } },
+          { phone: { $regex: search, $options: 'i' } }
+        ]
+      };
+      if (query.$and) {
+        query.$and.push(searchCondition);
+      } else {
+        query.$or = searchCondition.$or;
+      }
     }
 
     if (status && status !== 'all') {
@@ -244,6 +261,7 @@ exports.createUser = async (req, res, next) => {
       phone: phone ? String(phone).trim() : '',
       status: 'active',
       createdBy: req.user.id,
+      hospitalAdmin: req.user.role === 'admin' ? req.user.id : (req.body.hospitalAdmin || null),
       quotas: adminQuotas,
       permissions: adminPermissions
     });

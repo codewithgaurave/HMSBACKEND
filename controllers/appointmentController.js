@@ -97,6 +97,10 @@ exports.bookAppointment = async (req, res, next) => {
       });
     }
 
+    const hospAdmin = req.user.role === 'admin'
+      ? req.user.id
+      : (doctor.hospitalAdmin || doctor.createdBy || null);
+
     const appointment = await Appointment.create({
       patient: patientId,
       doctor: doctorId,
@@ -104,7 +108,8 @@ exports.bookAppointment = async (req, res, next) => {
       timeSlot,
       reasonForVisit,
       notes: notes || '',
-      status: 'Confirmed' // Auto-confirmed or Pending
+      status: 'Confirmed', // Auto-confirmed or Pending
+      hospitalAdmin: hospAdmin
     });
 
     await AuditLog.create({
@@ -139,12 +144,16 @@ exports.getAppointments = async (req, res, next) => {
 
     const query = {};
 
-    // Role-based restrictions
+    // Role-based restrictions & Multi-tenant SaaS isolation
     if (req.user.role === 'patient') {
       query.patient = req.user.id;
     } else if (req.user.role === 'doctor') {
       query.doctor = req.user.id;
     } else if (req.user.role === 'admin') {
+      // Multi-tenant: Admin only sees appointments belonging to their hospital
+      query.$or = [
+        { hospitalAdmin: req.user.id }
+      ];
       if (doctorId) query.doctor = doctorId;
       if (patientId) query.patient = patientId;
     }

@@ -52,6 +52,17 @@ const labTestSchema = new mongoose.Schema(
     isActive: {
       type: Boolean,
       default: true
+    },
+    // Multi-tenant: Belongs to specific Hospital Admin
+    hospitalAdmin: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null
+    },
+    createdBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null
     }
   },
   {

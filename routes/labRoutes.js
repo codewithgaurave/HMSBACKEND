@@ -18,11 +18,11 @@ const {
   downloadReportFile,
   deleteLabRequest
 } = require('../controllers/labController');
-const { protect, authorize } = require('../middleware/authMiddleware');
+const { protect, authorize, optionalProtect } = require('../middleware/authMiddleware');
 const upload = require('../middleware/uploadMiddleware');
 
 // ==================== TESTS CATALOG ==================== //
-router.get('/tests', getLabTests);
+router.get('/tests', optionalProtect, getLabTests);
 router.get('/tests/:id', getLabTestById);
 router.post('/tests', protect, authorize('superadmin', 'admin', 'lab'), createLabTest);
 router.put('/tests/:id', protect, authorize('superadmin', 'admin', 'lab'), updateLabTest);

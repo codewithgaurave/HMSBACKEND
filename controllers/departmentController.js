@@ -81,13 +81,29 @@ exports.getDepartments = async (req, res, next) => {
 
     const query = {};
 
-    if (search) {
+    // Multi-tenant SaaS: Admin only sees departments belonging to their hospital
+    if (req.user && req.user.role === 'admin') {
       query.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { code: { $regex: search, $options: 'i' } },
-        { headOfDepartment: { $regex: search, $options: 'i' } },
-        { location: { $regex: search, $options: 'i' } }
+        { hospitalAdmin: req.user.id },
+        { createdBy: req.user.id }
       ];
+    }
+
+    if (search) {
+      const searchCond = {
+        $or: [
+          { name: { $regex: search, $options: 'i' } },
+          { code: { $regex: search, $options: 'i' } },
+          { headOfDepartment: { $regex: search, $options: 'i' } },
+          { location: { $regex: search, $options: 'i' } }
+        ]
+      };
+      if (query.$or) {
+        query.$and = [{ $or: query.$or }, searchCond];
+        delete query.$or;
+      } else {
+        query.$or = searchCond.$or;
+      }
     }
 
     if (status && status !== 'all') {
@@ -240,7 +256,9 @@ exports.createDepartment = async (req, res, next) => {
       location: location ? location.trim() : '',
       contactPhone: contactPhone ? contactPhone.trim() : '',
       contactEmail: contactEmail ? contactEmail.trim().toLowerCase() : '',
-      status: status || 'active'
+      status: status || 'active',
+      hospitalAdmin: req.user ? req.user.id : null,
+      createdBy: req.user ? req.user.id : null
     });
 
     if (req.user) {

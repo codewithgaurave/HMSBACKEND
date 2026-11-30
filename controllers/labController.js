@@ -14,6 +14,9 @@ const fs = require('fs');
 exports.getLabDashboardStats = async (req, res, next) => {
   try {
     const isLabStaff = req.user.role === 'lab';
+    const labScope = req.user.role === 'admin'
+      ? { hospitalAdmin: req.user.id }
+      : {};
 
     // Base query: parallel counts
     const [
@@ -29,21 +32,22 @@ exports.getLabDashboardStats = async (req, res, next) => {
       priorityUrgent,
       priorityStat
     ] = await Promise.all([
-      LabRequest.countDocuments(),
-      LabRequest.countDocuments({ status: { $in: ['Requested', 'Accepted'] } }),
-      LabRequest.countDocuments({ status: 'Sample Collected' }),
-      LabRequest.countDocuments({ status: 'Processing' }),
-      LabRequest.countDocuments({ status: 'Completed' }),
-      LabRequest.countDocuments({ status: 'Published' }),
-      LabRequest.countDocuments({ status: 'Rejected' }),
-      LabTest.countDocuments({ isActive: true }),
-      LabRequest.countDocuments({ priority: 'Normal' }),
-      LabRequest.countDocuments({ priority: 'Urgent' }),
-      LabRequest.countDocuments({ priority: 'Stat' })
+      LabRequest.countDocuments(labScope),
+      LabRequest.countDocuments({ ...labScope, status: { $in: ['Requested', 'Accepted'] } }),
+      LabRequest.countDocuments({ ...labScope, status: 'Sample Collected' }),
+      LabRequest.countDocuments({ ...labScope, status: 'Processing' }),
+      LabRequest.countDocuments({ ...labScope, status: 'Completed' }),
+      LabRequest.countDocuments({ ...labScope, status: 'Published' }),
+      LabRequest.countDocuments({ ...labScope, status: 'Rejected' }),
+      LabTest.countDocuments({ ...labScope, isActive: true }),
+      LabRequest.countDocuments({ ...labScope, priority: 'Normal' }),
+      LabRequest.countDocuments({ ...labScope, priority: 'Urgent' }),
+      LabRequest.countDocuments({ ...labScope, priority: 'Stat' })
     ]);
 
     // Awaiting review / release are tests that are completed or reviewed but not yet released
     const awaitingReview = await LabRequest.countDocuments({
+      ...labScope,
       status: { $in: ['Completed', 'Reviewed'] }
     });
 
@@ -62,9 +66,11 @@ exports.getLabDashboardStats = async (req, res, next) => {
 
       const [intakeCount, releasedCount] = await Promise.all([
         LabRequest.countDocuments({
+          ...labScope,
           createdAt: { $gte: startOfDay, $lte: endOfDay }
         }),
         LabRequest.countDocuments({
+          ...labScope,
           status: 'Published',
           updatedAt: { $gte: startOfDay, $lte: endOfDay }
         })
@@ -89,6 +95,7 @@ exports.getLabDashboardStats = async (req, res, next) => {
     prevWeekEnd.setHours(23, 59, 59, 999);
 
     prevWeekTotal = await LabRequest.countDocuments({
+      ...labScope,
       createdAt: { $gte: prevWeekStart, $lte: prevWeekEnd }
     });
 
@@ -263,18 +270,34 @@ exports.getLabTests = async (req, res, next) => {
       // Show all including inactive for admin / lab staff
     }
 
+    // Multi-tenant SaaS: Admin only sees tests belonging to their hospital
+    if (req.user && req.user.role === 'admin') {
+      query.$or = [
+        { hospitalAdmin: req.user.id },
+        { createdBy: req.user.id }
+      ];
+    }
+
     if (category && category !== 'All') {
       query.category = category;
     }
 
     if (search && search.trim()) {
       const s = search.trim();
-      query.$or = [
-        { testName: { $regex: s, $options: 'i' } },
-        { testCode: { $regex: s, $options: 'i' } },
-        { sampleType: { $regex: s, $options: 'i' } },
-        { category: { $regex: s, $options: 'i' } }
-      ];
+      const searchCond = {
+        $or: [
+          { testName: { $regex: s, $options: 'i' } },
+          { testCode: { $regex: s, $options: 'i' } },
+          { sampleType: { $regex: s, $options: 'i' } },
+          { category: { $regex: s, $options: 'i' } }
+        ]
+      };
+      if (query.$or) {
+        query.$and = [{ $or: query.$or }, searchCond];
+        delete query.$or;
+      } else {
+        query.$or = searchCond.$or;
+      }
     }
 
     const tests = await LabTest.find(query).sort({ category: 1, testName: 1 });
@@ -370,7 +393,9 @@ exports.createLabTest = async (req, res, next) => {
       units: units ? units.trim() : 'N/A',
       description: description ? description.trim() : '',
       preparationInstructions: preparationInstructions ? preparationInstructions.trim() : '',
-      isActive: true
+      isActive: true,
+      hospitalAdmin: req.user ? req.user.id : null,
+      createdBy: req.user ? req.user.id : null
     });
 
     await AuditLog.create({
@@ -623,6 +648,8 @@ exports.getLabRequests = async (req, res, next) => {
       query.patient = req.user.id;
     } else if (req.user.role === 'doctor') {
       query.doctor = req.user.id;
+    } else if (req.user.role === 'admin') {
+      query.hospitalAdmin = req.user.id;
     }
 
     // Status filter

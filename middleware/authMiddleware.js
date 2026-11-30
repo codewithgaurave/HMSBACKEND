@@ -73,4 +73,33 @@ const authorize = (...roles) => {
   };
 };
 
-module.exports = { protect, authorize };
+// Optional protect middleware: Attaches req.user if token is present, but doesn't block if absent
+const optionalProtect = async (req, res, next) => {
+  let token;
+  if (
+    req.headers.authorization &&
+    req.headers.authorization.startsWith('Bearer')
+  ) {
+    token = req.headers.authorization.split(' ')[1];
+  }
+
+  if (!token) {
+    return next();
+  }
+
+  try {
+    const decoded = jwt.verify(
+      token,
+      process.env.JWT_SECRET || 'hospital_management_jwt_secret'
+    );
+    const user = await User.findById(decoded.id).select('-password');
+    if (user && user.status === 'active') {
+      req.user = user;
+    }
+  } catch (err) {
+    // Ignore invalid token on public routes
+  }
+  next();
+};
+
+module.exports = { protect, authorize, optionalProtect };

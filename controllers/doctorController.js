@@ -76,11 +76,21 @@ exports.getAllDoctors = async (req, res, next) => {
 
     const doctorProfiles = await DoctorProfile.find(profileQuery).populate({
       path: 'user',
-      select: 'name email phone avatar status'
+      select: 'name email phone avatar status hospitalAdmin createdBy'
     });
 
     // Filter active doctors and never expose private/privileged fields
-    let doctors = doctorProfiles.filter(dp => dp.user && dp.user.status === 'active');
+    // Multi-tenant SaaS: If an admin is requesting, only return doctors belonging to that admin
+    let doctors = doctorProfiles.filter(dp => {
+      if (!dp.user || dp.user.status !== 'active') return false;
+      if (req.user && req.user.role === 'admin') {
+        const adminIdStr = req.user.id.toString();
+        const hospStr = dp.user.hospitalAdmin ? dp.user.hospitalAdmin.toString() : '';
+        const createdStr = dp.user.createdBy ? dp.user.createdBy.toString() : '';
+        return hospStr === adminIdStr || createdStr === adminIdStr;
+      }
+      return true;
+    });
 
     // Search by doctor name, specialization, or department
     if (search) {

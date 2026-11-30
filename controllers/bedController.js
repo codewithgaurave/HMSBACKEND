@@ -13,6 +13,14 @@ exports.getBeds = async (req, res, next) => {
 
     const query = {};
 
+    // Multi-tenant SaaS: Admin only sees beds of their hospital
+    if (req.user && req.user.role === 'admin') {
+      query.$or = [
+        { hospitalAdmin: req.user.id },
+        { createdBy: req.user.id }
+      ];
+    }
+
     if (department && department !== 'all') {
       query.department = department;
     }
@@ -26,11 +34,19 @@ exports.getBeds = async (req, res, next) => {
     }
 
     if (search) {
-      query.$or = [
-        { bedNumber: { $regex: search, $options: 'i' } },
-        { roomNumber: { $regex: search, $options: 'i' } },
-        { patientName: { $regex: search, $options: 'i' } }
-      ];
+      const searchCond = {
+        $or: [
+          { bedNumber: { $regex: search, $options: 'i' } },
+          { roomNumber: { $regex: search, $options: 'i' } },
+          { patientName: { $regex: search, $options: 'i' } }
+        ]
+      };
+      if (query.$or) {
+        query.$and = [{ $or: query.$or }, searchCond];
+        delete query.$or;
+      } else {
+        query.$or = searchCond.$or;
+      }
     }
 
     const skip = (Number(page) - 1) * Number(limit);
@@ -42,11 +58,14 @@ exports.getBeds = async (req, res, next) => {
       .skip(skip)
       .limit(Number(limit));
 
-    // Calculate aggregated overview stats
-    const totalCount = await Bed.countDocuments({});
-    const availableCount = await Bed.countDocuments({ status: 'available' });
-    const occupiedCount = await Bed.countDocuments({ status: 'occupied' });
-    const maintenanceCount = await Bed.countDocuments({ status: 'maintenance' });
+    // Calculate aggregated overview stats for current tenant
+    const baseTenantQuery = req.user && req.user.role === 'admin'
+      ? { $or: [{ hospitalAdmin: req.user.id }, { createdBy: req.user.id }] }
+      : {};
+    const totalCount = await Bed.countDocuments(baseTenantQuery);
+    const availableCount = await Bed.countDocuments({ ...baseTenantQuery, status: 'available' });
+    const occupiedCount = await Bed.countDocuments({ ...baseTenantQuery, status: 'occupied' });
+    const maintenanceCount = await Bed.countDocuments({ ...baseTenantQuery, status: 'maintenance' });
 
     res.status(200).json({
       success: true,
@@ -71,14 +90,21 @@ exports.getBeds = async (req, res, next) => {
 // @access  Private (Admin, Doctor)
 exports.getDepartmentBedSummary = async (req, res, next) => {
   try {
-    const departments = await Department.find({ status: 'active' }).select('name code location');
+    const deptQuery = { status: 'active' };
+    const bedScope = {};
+    if (req.user && req.user.role === 'admin') {
+      deptQuery.$or = [{ hospitalAdmin: req.user.id }, { createdBy: req.user.id }];
+      bedScope.$or = [{ hospitalAdmin: req.user.id }, { createdBy: req.user.id }];
+    }
+
+    const departments = await Department.find(deptQuery).select('name code location');
 
     const summary = await Promise.all(
       departments.map(async (dept) => {
-        const total = await Bed.countDocuments({ department: dept._id });
-        const available = await Bed.countDocuments({ department: dept._id, status: 'available' });
-        const occupied = await Bed.countDocuments({ department: dept._id, status: 'occupied' });
-        const maintenance = await Bed.countDocuments({ department: dept._id, status: 'maintenance' });
+        const total = await Bed.countDocuments({ department: dept._id, ...bedScope });
+        const available = await Bed.countDocuments({ department: dept._id, status: 'available', ...bedScope });
+        const occupied = await Bed.countDocuments({ department: dept._id, status: 'occupied', ...bedScope });
+        const maintenance = await Bed.countDocuments({ department: dept._id, status: 'maintenance', ...bedScope });
 
         return {
           departmentId: dept._id,
@@ -262,7 +288,9 @@ exports.createBed = async (req, res, next) => {
       floor: floor ? floor.trim() : 'Ground Floor',
       dailyCharge: dailyCharge !== undefined ? Number(dailyCharge) : 1000,
       status: status || 'available',
-      notes: notes ? notes.trim() : ''
+      notes: notes ? notes.trim() : '',
+      hospitalAdmin: req.user ? req.user.id : null,
+      createdBy: req.user ? req.user.id : null
     });
 
     await bed.populate('department', 'name code location');

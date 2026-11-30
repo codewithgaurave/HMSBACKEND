@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const User = require('../models/User');
 const Appointment = require('../models/Appointment');
 const LabRequest = require('../models/LabRequest');
@@ -13,16 +14,22 @@ const Bed = require('../models/Bed');
 // @access  Private (Admin)
 exports.getAdminDashboardStats = async (req, res, next) => {
   try {
+    const adminId = req.user.id;
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
     const todayEnd = new Date();
     todayEnd.setHours(23, 59, 59, 999);
 
+    // Multi-tenant SaaS queries for this specific hospital admin
+    const userScope = { $or: [{ hospitalAdmin: adminId }, { createdBy: adminId }] };
+    const apptScope = { hospitalAdmin: adminId };
+    const deptScope = { ...userScope, status: 'active' };
+    const labScope = { hospitalAdmin: adminId };
+
     const [
       totalPatients,
       totalDoctors,
       totalLabStaff,
-      totalAdmins,
       totalAppointments,
       todayAppointments,
       pendingAppointments,
@@ -34,20 +41,23 @@ exports.getAdminDashboardStats = async (req, res, next) => {
       allDepartments,
       recentAppointments
     ] = await Promise.all([
-      User.countDocuments({ role: 'patient' }),
-      User.countDocuments({ role: 'doctor' }),
-      User.countDocuments({ role: 'lab' }),
-      User.countDocuments({ role: 'admin' }),
-      Appointment.countDocuments(),
-      Appointment.countDocuments({ appointmentDate: { $gte: todayStart, $lte: todayEnd } }),
-      Appointment.countDocuments({ status: { $in: ['Pending', 'Confirmed'] } }),
-      Appointment.countDocuments({ status: 'Completed' }),
-      Appointment.countDocuments({ status: { $in: ['Cancelled', 'Rejected'] } }),
-      LabRequest.countDocuments({ status: { $in: ['Requested', 'Accepted', 'Sample Collected', 'Processing'] } }),
-      LabRequest.countDocuments({ status: { $in: ['Completed', 'Published', 'Reviewed'] } }),
-      DoctorProfile.find().populate('user', 'name status'),
-      Department.find({ status: 'active' }),
-      Appointment.find()
+      User.countDocuments({ role: 'patient', ...userScope }),
+      User.countDocuments({ role: 'doctor', ...userScope }),
+      User.countDocuments({ role: 'lab', ...userScope }),
+      Appointment.countDocuments(apptScope),
+      Appointment.countDocuments({ ...apptScope, appointmentDate: { $gte: todayStart, $lte: todayEnd } }),
+      Appointment.countDocuments({ ...apptScope, status: { $in: ['Pending', 'Confirmed'] } }),
+      Appointment.countDocuments({ ...apptScope, status: 'Completed' }),
+      Appointment.countDocuments({ ...apptScope, status: { $in: ['Cancelled', 'Rejected'] } }),
+      LabRequest.countDocuments({ ...labScope, status: { $in: ['Requested', 'Accepted', 'Sample Collected', 'Processing'] } }),
+      LabRequest.countDocuments({ ...labScope, status: { $in: ['Completed', 'Published', 'Reviewed'] } }),
+      DoctorProfile.find().populate({
+        path: 'user',
+        match: userScope,
+        select: 'name status'
+      }),
+      Department.find(deptScope),
+      Appointment.find(apptScope)
         .populate('doctor', 'name')
         .populate('patient', 'name')
         .sort({ createdAt: -1 })
@@ -67,15 +77,17 @@ exports.getAdminDashboardStats = async (req, res, next) => {
       const endOfDay = new Date(d.setHours(23, 59, 59, 999));
       const dayName = startOfDay.toLocaleDateString('en-US', { weekday: 'short' });
 
-      // Compare across both appointmentDate and createdAt
+      // Compare across both appointmentDate and createdAt scoped to this tenant
       const [apptCount, compCount] = await Promise.all([
         Appointment.countDocuments({
+          ...apptScope,
           $or: [
             { appointmentDate: { $gte: startOfDay, $lte: endOfDay } },
             { createdAt: { $gte: startOfDay, $lte: endOfDay } }
           ]
         }),
         Appointment.countDocuments({
+          ...apptScope,
           status: 'Completed',
           updatedAt: { $gte: startOfDay, $lte: endOfDay }
         })
@@ -91,7 +103,7 @@ exports.getAdminDashboardStats = async (req, res, next) => {
       });
     }
 
-    // Previous 7 days total for badge calculation
+    // Previous 7 days total for badge calculation scoped to this tenant
     const prevWeekStart = new Date();
     prevWeekStart.setDate(now.getDate() - 13);
     prevWeekStart.setHours(0, 0, 0, 0);
@@ -100,6 +112,7 @@ exports.getAdminDashboardStats = async (req, res, next) => {
     prevWeekEnd.setHours(23, 59, 59, 999);
 
     prevWeekTotal = await Appointment.countDocuments({
+      ...apptScope,
       createdAt: { $gte: prevWeekStart, $lte: prevWeekEnd }
     });
 
@@ -131,16 +144,19 @@ exports.getAdminDashboardStats = async (req, res, next) => {
 
       const [mAppts, mCompleted, mLabs] = await Promise.all([
         Appointment.countDocuments({
+          ...apptScope,
           $or: [
             { appointmentDate: { $gte: startOfMonth, $lte: endOfMonth } },
             { createdAt: { $gte: startOfMonth, $lte: endOfMonth } }
           ]
         }),
         Appointment.countDocuments({
+          ...apptScope,
           status: 'Completed',
           appointmentDate: { $gte: startOfMonth, $lte: endOfMonth }
         }),
         LabRequest.countDocuments({
+          ...labScope,
           createdAt: { $gte: startOfMonth, $lte: endOfMonth }
         })
       ]);
@@ -161,7 +177,16 @@ exports.getAdminDashboardStats = async (req, res, next) => {
     }
 
     // ==================== 3. DEPARTMENT WORKLOAD DISTRIBUTION ==================== //
+    const adminObjectId = mongoose.Types.ObjectId.isValid(adminId)
+      ? new mongoose.Types.ObjectId(adminId)
+      : adminId;
+
     const apptsByDoctor = await Appointment.aggregate([
+      {
+        $match: {
+          hospitalAdmin: adminObjectId
+        }
+      },
       {
         $group: {
           _id: '$doctor',
@@ -212,7 +237,7 @@ exports.getAdminDashboardStats = async (req, res, next) => {
     }));
 
     // ==================== 4. APPOINTMENT STATUS RATIO ==================== //
-    const confirmedAppts = await Appointment.countDocuments({ status: { $in: ['Confirmed', 'In Progress'] } });
+    const confirmedAppts = await Appointment.countDocuments({ ...apptScope, status: { $in: ['Confirmed', 'In Progress'] } });
     const appointmentStatusMix = [
       { label: 'Completed Visits', value: completedAppointments, color: '#10B981' },
       { label: 'Confirmed / Active', value: confirmedAppts, color: '#0E9FAD' },
@@ -222,10 +247,11 @@ exports.getAdminDashboardStats = async (req, res, next) => {
 
     // ==================== 5. LAB REQUISITIONS STATUS ==================== //
     const processingLabs = await LabRequest.countDocuments({
+      ...labScope,
       status: { $in: ['Processing', 'Sample Collected', 'Accepted'] }
     });
-    const pendingLabs = await LabRequest.countDocuments({ status: 'Requested' });
-    const cancelledLabs = await LabRequest.countDocuments({ status: { $in: ['Cancelled', 'Rejected'] } });
+    const pendingLabs = await LabRequest.countDocuments({ ...labScope, status: 'Requested' });
+    const cancelledLabs = await LabRequest.countDocuments({ ...labScope, status: { $in: ['Cancelled', 'Rejected'] } });
 
     const labStatusMix = [
       { label: 'Published / Ready', value: completedLabTests, color: '#10B981' },
@@ -235,11 +261,11 @@ exports.getAdminDashboardStats = async (req, res, next) => {
     ];
 
     // ==================== 6. USER DEMOGRAPHICS ==================== //
+    // MULTI-TENANT: Regular hospital admin should only see their clinical personnel and patients
     const userDemographics = [
       { label: 'Registered Patients', value: totalPatients, color: '#10B981' },
       { label: 'Attending Doctors', value: totalDoctors, color: '#0E9FAD' },
-      { label: 'Laboratory Staff', value: totalLabStaff, color: '#8B5CF6' },
-      { label: 'Administrators', value: totalAdmins, color: '#F59E0B' }
+      { label: 'Laboratory Staff', value: totalLabStaff, color: '#8B5CF6' }
     ];
 
     res.status(200).json({
@@ -248,7 +274,6 @@ exports.getAdminDashboardStats = async (req, res, next) => {
         totalPatients,
         totalDoctors,
         totalLabStaff,
-        totalAdmins,
         totalAppointments,
         todayAppointments,
         pendingAppointments,

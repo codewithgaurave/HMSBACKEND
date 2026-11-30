@@ -101,6 +101,12 @@ const labRequestSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User'
     },
+    // Multi-tenant: Belongs to specific Hospital Admin
+    hospitalAdmin: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null
+    },
     statusHistory: [
       {
         status: { type: String, required: true },
