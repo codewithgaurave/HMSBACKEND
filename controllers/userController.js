@@ -14,12 +14,16 @@ exports.getUsers = async (req, res, next) => {
 
     const query = {};
 
-    // If request is from superadmin, they only manage admin accounts
+    // If request is from superadmin, they manage admin accounts
     if (req.user.role === 'superadmin') {
-      query.role = 'admin';
+      if (role && role !== 'all') {
+        query.role = role;
+      } else {
+        query.role = 'admin';
+      }
     } else {
-      // Regular admin shouldn't see or edit superadmin accounts
-      query.role = { $ne: 'superadmin' };
+      // Regular admin shouldn't see superadmin or other admin accounts in User Management
+      query.role = { $nin: ['superadmin', 'admin'] };
     }
 
     if (search) {
@@ -140,6 +144,63 @@ exports.createUser = async (req, res, next) => {
       });
     }
 
+    // Enforcement of SuperAdmin Quotas & Permissions for Admin
+    if (req.user.role === 'admin') {
+      const adminUser = await User.findById(req.user.id);
+      if (adminUser) {
+        if (role === 'doctor') {
+          if (adminUser.permissions?.canManageDoctors === false) {
+            return res.status(403).json({
+              success: false,
+              message: 'Permission denied: Super Administrator has restricted your permission to add doctors.'
+            });
+          }
+          const maxDoctors = adminUser.quotas?.maxDoctors ?? 50;
+          const currentDoctorsCount = await User.countDocuments({ role: 'doctor', createdBy: adminUser._id });
+          if (maxDoctors > 0 && currentDoctorsCount >= maxDoctors) {
+            return res.status(403).json({
+              success: false,
+              quotaExceeded: true,
+              resourceType: 'doctors',
+              resourceLabel: 'Doctors',
+              currentUsage: currentDoctorsCount,
+              currentLimit: maxDoctors,
+              message: `Doctor quota limit reached (${currentDoctorsCount}/${maxDoctors}). Please submit a quota extension request to the Super Administrator.`
+            });
+          }
+        }
+
+        if (role === 'lab' || role === 'staff') {
+          if (adminUser.permissions?.canManageStaffs === false) {
+            return res.status(403).json({
+              success: false,
+              message: 'Permission denied: Super Administrator has restricted your permission to add laboratory or staff accounts.'
+            });
+          }
+          const maxStaffs = adminUser.quotas?.maxStaffs ?? 50;
+          const currentStaffsCount = await User.countDocuments({ role: { $in: ['lab', 'staff'] }, createdBy: adminUser._id });
+          if (maxStaffs > 0 && currentStaffsCount >= maxStaffs) {
+            return res.status(403).json({
+              success: false,
+              quotaExceeded: true,
+              resourceType: 'staffs',
+              resourceLabel: 'Staff & Lab Accounts',
+              currentUsage: currentStaffsCount,
+              currentLimit: maxStaffs,
+              message: `Staff quota limit reached (${currentStaffsCount}/${maxStaffs}). Please submit a quota extension request to the Super Administrator.`
+            });
+          }
+        }
+
+        if (role === 'patient' && adminUser.permissions?.canManagePatients === false) {
+          return res.status(403).json({
+            success: false,
+            message: 'Permission denied: Super Administrator has restricted your permission to add patients.'
+          });
+        }
+      }
+    }
+
     const existingUser = await User.findOne({ email: email.toLowerCase() });
     if (existingUser) {
       return res.status(400).json({
@@ -155,13 +216,36 @@ exports.createUser = async (req, res, next) => {
       });
     }
 
+    // Capture quotas and permissions if superadmin is provisioning an admin
+    const adminQuotas = req.body.quotas ? {
+      maxDoctors: Number(req.body.quotas.maxDoctors) >= 0 ? Number(req.body.quotas.maxDoctors) : 50,
+      maxStaffs: Number(req.body.quotas.maxStaffs) >= 0 ? Number(req.body.quotas.maxStaffs) : 50,
+      maxBeds: Number(req.body.quotas.maxBeds) >= 0 ? Number(req.body.quotas.maxBeds) : 100,
+      maxDepartments: Number(req.body.quotas.maxDepartments) >= 0 ? Number(req.body.quotas.maxDepartments) : 20,
+      maxLabs: Number(req.body.quotas.maxLabs) >= 0 ? Number(req.body.quotas.maxLabs) : 50
+    } : undefined;
+
+    const adminPermissions = req.body.permissions ? {
+      canManageDoctors: req.body.permissions.canManageDoctors !== false,
+      canManageStaffs: req.body.permissions.canManageStaffs !== false,
+      canManageBeds: req.body.permissions.canManageBeds !== false,
+      canManageDepartments: req.body.permissions.canManageDepartments !== false,
+      canManageLabs: req.body.permissions.canManageLabs !== false,
+      canManagePatients: req.body.permissions.canManagePatients !== false,
+      canManageAppointments: req.body.permissions.canManageAppointments !== false,
+      canManageSettings: req.body.permissions.canManageSettings !== false
+    } : undefined;
+
     const user = await User.create({
       name,
       email: email.toLowerCase(),
       password,
       role,
       phone: phone ? String(phone).trim() : '',
-      status: 'active'
+      status: 'active',
+      createdBy: req.user.id,
+      quotas: adminQuotas,
+      permissions: adminPermissions
     });
 
     // Automatically create profile corresponding to role
@@ -281,8 +365,43 @@ exports.updateUser = async (req, res, next) => {
     }
 
     if (name) user.name = name;
-    if (status) user.status = status;
+    if (status) {
+      user.status = status;
+      if (status === 'blocked') {
+        user.blockedAt = new Date();
+        user.blockReason = req.body.blockReason || 'Blocked by Super Administrator';
+      } else if (status === 'active') {
+        user.blockedAt = null;
+        user.blockReason = '';
+      }
+    }
     if (role) user.role = role;
+
+    // SuperAdmin can update Quotas and Permissions for Admin
+    if (req.user.role === 'superadmin' && user.role === 'admin') {
+      if (req.body.quotas) {
+        user.quotas = {
+          maxDoctors: Number(req.body.quotas.maxDoctors) >= 0 ? Number(req.body.quotas.maxDoctors) : (user.quotas?.maxDoctors ?? 50),
+          maxStaffs: Number(req.body.quotas.maxStaffs) >= 0 ? Number(req.body.quotas.maxStaffs) : (user.quotas?.maxStaffs ?? 50),
+          maxBeds: Number(req.body.quotas.maxBeds) >= 0 ? Number(req.body.quotas.maxBeds) : (user.quotas?.maxBeds ?? 100),
+          maxDepartments: Number(req.body.quotas.maxDepartments) >= 0 ? Number(req.body.quotas.maxDepartments) : (user.quotas?.maxDepartments ?? 20),
+          maxLabs: Number(req.body.quotas.maxLabs) >= 0 ? Number(req.body.quotas.maxLabs) : (user.quotas?.maxLabs ?? 50)
+        };
+      }
+      if (req.body.permissions) {
+        user.permissions = {
+          canManageDoctors: req.body.permissions.canManageDoctors !== false,
+          canManageStaffs: req.body.permissions.canManageStaffs !== false,
+          canManageBeds: req.body.permissions.canManageBeds !== false,
+          canManageDepartments: req.body.permissions.canManageDepartments !== false,
+          canManageLabs: req.body.permissions.canManageLabs !== false,
+          canManagePatients: req.body.permissions.canManagePatients !== false,
+          canManageAppointments: req.body.permissions.canManageAppointments !== false,
+          canManageSettings: req.body.permissions.canManageSettings !== false
+        };
+      }
+    }
+
     if (password) {
       if (password.length < 6) {
         return res.status(400).json({ success: false, message: 'Password must be at least 6 characters long.' });
@@ -388,13 +507,79 @@ exports.toggleUserStatus = async (req, res, next) => {
       });
     }
 
+    // Toggle between active and inactive
     user.status = user.status === 'active' ? 'inactive' : 'active';
+    if (user.status === 'active') {
+      user.blockReason = '';
+      user.blockedAt = null;
+    }
     await user.save();
 
     res.status(200).json({
       success: true,
       message: `User status changed to ${user.status}.`,
       status: user.status
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    SuperAdmin block/unblock admin account
+// @route   PATCH /api/users/:id/block
+// @access  Private (SuperAdmin only)
+exports.blockAdmin = async (req, res, next) => {
+  try {
+    const { blockReason, unblock } = req.body;
+    const user = await User.findById(req.params.id);
+
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'Admin account not found.' });
+    }
+
+    if (user.role !== 'admin') {
+      return res.status(400).json({ success: false, message: 'Only Admin accounts can be managed via this policy.' });
+    }
+
+    if (unblock) {
+      user.status = 'active';
+      user.blockReason = '';
+      user.blockedAt = null;
+    } else {
+      user.status = 'blocked';
+      user.blockReason = blockReason?.trim() || 'Access suspended by Super Administrator';
+      user.blockedAt = new Date();
+    }
+
+    await user.save();
+
+    await AuditLog.create({
+      action: unblock ? 'SUPERADMIN_UNBLOCKED_ADMIN' : 'SUPERADMIN_BLOCKED_ADMIN',
+      performedBy: req.user.id,
+      role: req.user.role,
+      targetEntity: 'User',
+      targetId: user._id.toString(),
+      details: {
+        adminEmail: user.email,
+        adminName: user.name,
+        status: user.status,
+        blockReason: user.blockReason
+      }
+    });
+
+    res.status(200).json({
+      success: true,
+      message: unblock
+        ? `Administrator "${user.name}" has been unblocked and re-activated.`
+        : `Administrator "${user.name}" has been blocked and access suspended.`,
+      user: {
+        id: user._id,
+        name: user.name,
+        email: user.email,
+        status: user.status,
+        blockReason: user.blockReason,
+        blockedAt: user.blockedAt
+      }
     });
   } catch (error) {
     next(error);
@@ -625,4 +810,87 @@ exports.updateUserProfile = async (req, res, next) => {
     next(error);
   }
 };
+
+// @desc    Get complete tracking and governance overview of an Admin
+// @route   GET /api/users/:id/admin-stats
+// @access  Private (SuperAdmin only)
+exports.getAdminOverview = async (req, res, next) => {
+  try {
+    const admin = await User.findById(req.params.id);
+    if (!admin || admin.role !== 'admin') {
+      return res.status(404).json({ success: false, message: 'Administrator account not found.' });
+    }
+
+    const Bed = require('../models/Bed');
+    const Department = require('../models/Department');
+    const LabTest = require('../models/LabTest');
+
+    // Aggregate real-time counts created specifically by this admin
+    const [
+      doctorsCount,
+      staffsCount,
+      patientsCount,
+      departmentsCount,
+      bedsCount,
+      labsCount,
+      recentAuditLogs
+    ] = await Promise.all([
+      User.countDocuments({ role: 'doctor', createdBy: admin._id }),
+      User.countDocuments({ role: { $in: ['lab', 'staff', 'receptionist', 'nurse'] }, createdBy: admin._id }),
+      User.countDocuments({ role: 'patient', createdBy: admin._id }),
+      Department.countDocuments({ createdBy: admin._id }),
+      Bed.countDocuments({ createdBy: admin._id }),
+      LabTest.countDocuments({ createdBy: admin._id }),
+      AuditLog.find({ performedBy: admin._id }).sort({ createdAt: -1 }).limit(10)
+    ]);
+
+    const quotas = admin.quotas || {
+      maxDoctors: 50,
+      maxStaffs: 50,
+      maxBeds: 100,
+      maxDepartments: 20,
+      maxLabs: 50
+    };
+
+    const permissions = admin.permissions || {
+      canManageDoctors: true,
+      canManageStaffs: true,
+      canManageBeds: true,
+      canManageDepartments: true,
+      canManageLabs: true,
+      canManagePatients: true,
+      canManageAppointments: true,
+      canManageSettings: true
+    };
+
+    res.status(200).json({
+      success: true,
+      admin: {
+        id: admin._id,
+        name: admin.name,
+        email: admin.email,
+        phone: admin.phone,
+        status: admin.status,
+        blockReason: admin.blockReason,
+        blockedAt: admin.blockedAt,
+        createdAt: admin.createdAt,
+        lastLogin: admin.lastLogin
+      },
+      quotas,
+      permissions,
+      usage: {
+        doctors: { current: doctorsCount, max: quotas.maxDoctors },
+        staffs: { current: staffsCount, max: quotas.maxStaffs },
+        beds: { current: bedsCount, max: quotas.maxBeds },
+        departments: { current: departmentsCount, max: quotas.maxDepartments },
+        labs: { current: labsCount, max: quotas.maxLabs },
+        patients: { current: patientsCount }
+      },
+      recentLogs: recentAuditLogs
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 

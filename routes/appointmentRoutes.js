@@ -15,14 +15,14 @@ router.use(protect);
 
 router
   .route('/')
-  .post(authorize('patient', 'admin'), bookAppointment)
+  .post(authorize('patient', 'superadmin', 'admin'), bookAppointment)
   .get(getAppointments);
 
 router.get('/available-slots', getAvailableSlots);
 router.get('/:id', getAppointmentById);
 router.patch('/:id/status', updateAppointmentStatus);
-router.put('/:id/reschedule', authorize('admin', 'doctor'), rescheduleAppointment);
-router.delete('/:id', authorize('admin'), deleteAppointment);
+router.put('/:id/reschedule', authorize('superadmin', 'admin', 'doctor'), rescheduleAppointment);
+router.delete('/:id', authorize('superadmin', 'admin'), deleteAppointment);
 
 module.exports = router;
 

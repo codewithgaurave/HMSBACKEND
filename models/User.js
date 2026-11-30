@@ -43,8 +43,55 @@ const userSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['active', 'inactive'],
+      enum: ['active', 'inactive', 'blocked'],
       default: 'active'
+    },
+    blockReason: {
+      type: String,
+      trim: true,
+      default: ''
+    },
+    blockedAt: {
+      type: Date
+    },
+    createdBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null
+    },
+    // SuperAdmin Controlled Quotas / Limits for Admins
+    quotas: {
+      maxDoctors: {
+        type: Number,
+        default: 50 // 0 means unlimited or specific maximum allowed
+      },
+      maxStaffs: {
+        type: Number,
+        default: 50 // Total lab + staff members
+      },
+      maxBeds: {
+        type: Number,
+        default: 100 // Total beds allowed to be registered
+      },
+      maxDepartments: {
+        type: Number,
+        default: 20 // Total departments allowed to create
+      },
+      maxLabs: {
+        type: Number,
+        default: 50 // Total diagnostic test catalog items
+      }
+    },
+    // SuperAdmin Controlled Module Feature Access Toggles for Admins
+    permissions: {
+      canManageDoctors: { type: Boolean, default: true },
+      canManageStaffs: { type: Boolean, default: true },
+      canManageBeds: { type: Boolean, default: true },
+      canManageDepartments: { type: Boolean, default: true },
+      canManageLabs: { type: Boolean, default: true },
+      canManagePatients: { type: Boolean, default: true },
+      canManageAppointments: { type: Boolean, default: true },
+      canManageSettings: { type: Boolean, default: true }
     },
     lastLogin: {
       type: Date

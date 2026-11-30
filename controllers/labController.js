@@ -324,6 +324,32 @@ exports.createLabTest = async (req, res, next) => {
       });
     }
 
+    // SuperAdmin Quotas & Permissions Check for Admin
+    if (req.user && req.user.role === 'admin') {
+      const adminUser = await User.findById(req.user.id);
+      if (adminUser) {
+        if (adminUser.permissions?.canManageLabs === false) {
+          return res.status(403).json({
+            success: false,
+            message: 'Permission denied: Super Administrator has restricted your permission to add diagnostic lab tests.'
+          });
+        }
+        const maxLabs = adminUser.quotas?.maxLabs ?? 50;
+        const currentCount = await LabTest.countDocuments({});
+        if (maxLabs > 0 && currentCount >= maxLabs) {
+          return res.status(403).json({
+            success: false,
+            quotaExceeded: true,
+            resourceType: 'labs',
+            resourceLabel: 'Lab Test Catalog',
+            currentUsage: currentCount,
+            currentLimit: maxLabs,
+            message: `Laboratory test quota limit reached (${currentCount}/${maxLabs}). Please submit a quota extension request to the Super Administrator.`
+          });
+        }
+      }
+    }
+
     const formattedCode = testCode.trim().toUpperCase();
     const existing = await LabTest.findOne({ testCode: formattedCode });
     if (existing) {

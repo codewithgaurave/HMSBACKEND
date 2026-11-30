@@ -18,24 +18,24 @@ const { protect, authorize } = require('../middleware/authMiddleware');
 
 router.use(protect);
 
-router.get('/summary', authorize('admin', 'doctor'), getDepartmentBedSummary);
-router.get('/next-number', authorize('admin'), getNextBedNumber);
-router.get('/admissions/active', authorize('admin', 'doctor'), getActiveAdmissions);
+router.get('/summary', authorize('superadmin', 'admin', 'doctor'), getDepartmentBedSummary);
+router.get('/next-number', authorize('superadmin', 'admin'), getNextBedNumber);
+router.get('/admissions/active', authorize('superadmin', 'admin', 'doctor'), getActiveAdmissions);
 
 router
   .route('/')
-  .get(authorize('admin', 'doctor'), getBeds)
-  .post(authorize('admin'), createBed);
+  .get(authorize('superadmin', 'admin', 'doctor'), getBeds)
+  .post(authorize('superadmin', 'admin'), createBed);
 
 router
   .route('/:id')
-  .put(authorize('admin'), updateBed)
-  .delete(authorize('admin'), deleteBed);
+  .put(authorize('superadmin', 'admin'), updateBed)
+  .delete(authorize('superadmin', 'admin'), deleteBed);
 
-router.patch('/:id/status', authorize('admin', 'doctor'), updateBedStatus);
-router.post('/:id/check-in', authorize('admin', 'doctor'), checkInPatient);
-router.post('/:id/transfer', authorize('admin', 'doctor'), transferPatient);
-router.post('/:id/check-out', authorize('admin', 'doctor'), checkOutPatient);
-router.get('/:id/history', authorize('admin', 'doctor'), getBedHistory);
+router.patch('/:id/status', authorize('superadmin', 'admin', 'doctor'), updateBedStatus);
+router.post('/:id/check-in', authorize('superadmin', 'admin', 'doctor'), checkInPatient);
+router.post('/:id/transfer', authorize('superadmin', 'admin', 'doctor'), transferPatient);
+router.post('/:id/check-out', authorize('superadmin', 'admin', 'doctor'), checkOutPatient);
+router.get('/:id/history', authorize('superadmin', 'admin', 'doctor'), getBedHistory);
 
 module.exports = router;

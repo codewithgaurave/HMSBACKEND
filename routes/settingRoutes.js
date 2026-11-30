@@ -9,7 +9,7 @@ const { protect, authorize } = require('../middleware/authMiddleware');
 // Public or authenticated reading of hospital settings
 router.get('/', getHospitalSettings);
 
-// Admin-only update of hospital configurations
-router.put('/', protect, authorize('admin'), updateHospitalSettings);
+// Admin & SuperAdmin update of hospital configurations
+router.put('/', protect, authorize('superadmin', 'admin'), updateHospitalSettings);
 
 module.exports = router;

@@ -188,6 +188,32 @@ exports.createBed = async (req, res, next) => {
       });
     }
 
+    // SuperAdmin Quotas & Permissions Check for Admin
+    if (req.user && req.user.role === 'admin') {
+      const adminUser = await User.findById(req.user.id);
+      if (adminUser) {
+        if (adminUser.permissions?.canManageBeds === false) {
+          return res.status(403).json({
+            success: false,
+            message: 'Permission denied: Super Administrator has restricted your permission to add hospital beds.'
+          });
+        }
+        const maxBeds = adminUser.quotas?.maxBeds ?? 100;
+        const currentCount = await Bed.countDocuments({});
+        if (maxBeds > 0 && currentCount >= maxBeds) {
+          return res.status(403).json({
+            success: false,
+            quotaExceeded: true,
+            resourceType: 'beds',
+            resourceLabel: 'Hospital Beds',
+            currentUsage: currentCount,
+            currentLimit: maxBeds,
+            message: `Bed quota limit reached (${currentCount}/${maxBeds}). Please submit a quota extension request to the Super Administrator.`
+          });
+        }
+      }
+    }
+
     const deptExists = await Department.findById(department);
     if (!deptExists) {
       return res.status(404).json({

@@ -10,7 +10,9 @@ const {
   adminResetPassword,
   uploadUserAvatar,
   removeUserAvatar,
-  updateUserProfile
+  updateUserProfile,
+  blockAdmin,
+  getAdminOverview
 } = require('../controllers/userController');
 const { protect, authorize } = require('../middleware/authMiddleware');
 const { uploadAvatar } = require('../middleware/uploadMiddleware');
@@ -20,6 +22,9 @@ router.use(protect);
 router.post('/avatar', uploadAvatar.single('avatar'), uploadUserAvatar);
 router.delete('/avatar', removeUserAvatar);
 router.put('/profile', updateUserProfile);
+
+router.get('/:id/admin-stats', authorize('superadmin'), getAdminOverview);
+router.patch('/:id/block', authorize('superadmin'), blockAdmin);
 
 router
   .route('/')

@@ -14,12 +14,12 @@ router.use(protect);
 router
   .route('/')
   .get(getDepartments)
-  .post(authorize('admin'), createDepartment);
+  .post(authorize('superadmin', 'admin'), createDepartment);
 
 router
   .route('/:id')
   .get(getDepartmentById)
-  .put(authorize('admin'), updateDepartment)
-  .delete(authorize('admin'), deleteDepartment);
+  .put(authorize('superadmin', 'admin'), updateDepartment)
+  .delete(authorize('superadmin', 'admin'), deleteDepartment);
 
 module.exports = router;

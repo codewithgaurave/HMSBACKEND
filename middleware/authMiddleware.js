@@ -34,10 +34,19 @@ const protect = async (req, res, next) => {
       });
     }
 
+    if (user.status === 'blocked') {
+      return res.status(403).json({
+        success: false,
+        message: user.blockReason
+          ? `Your account has been blocked by Super Administrator: ${user.blockReason}`
+          : 'Your account has been blocked by Super Administrator. Please contact management.'
+      });
+    }
+
     if (user.status !== 'active') {
       return res.status(403).json({
         success: false,
-        message: 'Account is deactivated. Please contact hospital administrator.'
+        message: 'Account is deactivated. Please contact administrator.'
       });
     }
 

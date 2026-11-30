@@ -24,13 +24,13 @@ const upload = require('../middleware/uploadMiddleware');
 // ==================== TESTS CATALOG ==================== //
 router.get('/tests', getLabTests);
 router.get('/tests/:id', getLabTestById);
-router.post('/tests', protect, authorize('admin', 'lab'), createLabTest);
-router.put('/tests/:id', protect, authorize('admin', 'lab'), updateLabTest);
-router.patch('/tests/:id/toggle-status', protect, authorize('admin', 'lab'), toggleLabTestStatus);
-router.delete('/tests/:id', protect, authorize('admin'), deleteLabTest);
+router.post('/tests', protect, authorize('superadmin', 'admin', 'lab'), createLabTest);
+router.put('/tests/:id', protect, authorize('superadmin', 'admin', 'lab'), updateLabTest);
+router.patch('/tests/:id/toggle-status', protect, authorize('superadmin', 'admin', 'lab'), toggleLabTestStatus);
+router.delete('/tests/:id', protect, authorize('superadmin', 'admin'), deleteLabTest);
 
 // ==================== DASHBOARD STATS ==================== //
-router.get('/dashboard-stats', protect, authorize('admin', 'lab'), getLabDashboardStats);
+router.get('/dashboard-stats', protect, authorize('superadmin', 'admin', 'lab'), getLabDashboardStats);
 
 // ==================== REQUESTS PIPELINE ==================== //
 router.use(protect);
@@ -40,12 +40,12 @@ router
   .post(createLabRequest);
 
 router.get('/requests/:id', getLabRequestById);
-router.patch('/requests/:id/status', authorize('admin', 'lab'), updateRequestStatus);
-router.delete('/requests/:id', authorize('admin'), deleteLabRequest);
+router.patch('/requests/:id/status', authorize('superadmin', 'admin', 'lab'), updateRequestStatus);
+router.delete('/requests/:id', authorize('superadmin', 'admin'), deleteLabRequest);
 
 // ==================== RESULTS, REVIEWS & REPORTS ==================== //
-router.post('/results', authorize('admin', 'lab'), upload.single('reportFile'), recordLabResult);
-router.patch('/results/:requestId/review', authorize('admin', 'lab'), reviewAndReleaseResult);
+router.post('/results', authorize('superadmin', 'admin', 'lab'), upload.single('reportFile'), recordLabResult);
+router.patch('/results/:requestId/review', authorize('superadmin', 'admin', 'lab'), reviewAndReleaseResult);
 router.get('/results/:requestId', getLabResult);
 router.get('/reports/:requestId/download', downloadReportFile);
 

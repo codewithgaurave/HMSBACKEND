@@ -5,8 +5,8 @@ const LabTest = require('../models/LabTest');
 const Prescription = require('../models/Prescription');
 const AuditLog = require('../models/AuditLog');
 const DoctorProfile = require('../models/DoctorProfile');
-
 const Department = require('../models/Department');
+const Bed = require('../models/Bed');
 
 // @desc    Get aggregated Admin Dashboard metrics & trends
 // @route   GET /api/reports/admin-dashboard
@@ -352,6 +352,148 @@ exports.getAuditLogs = async (req, res, next) => {
       page: Number(page),
       totalPages: Math.ceil(total / Number(limit)),
       logs
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Get aggregated SuperAdmin Global Platform Stats, Trends & HighCharts analytics
+// @route   GET /api/reports/superadmin-analytics
+// @access  Private (SuperAdmin)
+exports.getSuperAdminAnalytics = async (req, res, next) => {
+  try {
+    const [
+      totalAdmins,
+      activeAdmins,
+      blockedAdmins,
+      totalDoctors,
+      totalStaff,
+      totalPatients,
+      totalDepartments,
+      totalBeds,
+      occupiedBeds,
+      availableBeds,
+      totalLabTests,
+      totalAppointments,
+      completedAppointments,
+      cancelledAppointments
+    ] = await Promise.all([
+      User.countDocuments({ role: 'admin' }),
+      User.countDocuments({ role: 'admin', status: 'active' }),
+      User.countDocuments({ role: 'admin', status: 'blocked' }),
+      User.countDocuments({ role: 'doctor' }),
+      User.countDocuments({ role: { $in: ['staff', 'receptionist', 'nurse'] } }),
+      User.countDocuments({ role: 'patient' }),
+      Department.countDocuments(),
+      Bed.countDocuments(),
+      Bed.countDocuments({ status: 'occupied' }),
+      Bed.countDocuments({ status: 'available' }),
+      LabTest.countDocuments(),
+      Appointment.countDocuments(),
+      Appointment.countDocuments({ status: 'Completed' }),
+      Appointment.countDocuments({ status: { $in: ['Cancelled', 'Rejected'] } })
+    ]);
+
+    // 1. 7-Day Platform Activity Trend (Area / HighChart Line)
+    const now = new Date();
+    const platformTrend = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(now.getDate() - i);
+      const startOfDay = new Date(d.setHours(0, 0, 0, 0));
+      const endOfDay = new Date(d.setHours(23, 59, 59, 999));
+      const dayName = startOfDay.toLocaleDateString('en-US', { weekday: 'short' });
+
+      const [apptCount, patientCount, auditCount] = await Promise.all([
+        Appointment.countDocuments({ createdAt: { $gte: startOfDay, $lte: endOfDay } }),
+        User.countDocuments({ role: 'patient', createdAt: { $gte: startOfDay, $lte: endOfDay } }),
+        AuditLog.countDocuments({ createdAt: { $gte: startOfDay, $lte: endOfDay } })
+      ]);
+
+      platformTrend.push({
+        day: dayName,
+        date: startOfDay.toISOString().split('T')[0],
+        appointments: apptCount,
+        newPatients: patientCount,
+        auditActions: auditCount
+      });
+    }
+
+    // 2. Admin Resource Allocation vs Capacity Quotas (HighChart Multi-Bar comparison)
+    const admins = await User.find({ role: 'admin' }).select('name email quotas status createdAt').limit(10);
+    const adminCapacityBreakdown = await Promise.all(
+      admins.map(async (adm) => {
+        const [docsCount, staffsCount, bedsCount, deptsCount, labsCount] = await Promise.all([
+          User.countDocuments({ role: 'doctor', createdBy: adm._id }),
+          User.countDocuments({ role: { $in: ['staff', 'receptionist', 'nurse'] }, createdBy: adm._id }),
+          Bed.countDocuments({ createdBy: adm._id }),
+          Department.countDocuments({ createdBy: adm._id }),
+          LabTest.countDocuments({ createdBy: adm._id })
+        ]);
+
+        return {
+          adminId: adm._id,
+          name: adm.name,
+          email: adm.email,
+          status: adm.status,
+          quotas: adm.quotas || {
+            maxDoctors: 50,
+            maxStaffs: 50,
+            maxBeds: 100,
+            maxDepartments: 20,
+            maxLabs: 50
+          },
+          consumed: {
+            doctors: docsCount,
+            staffs: staffsCount,
+            beds: bedsCount,
+            departments: deptsCount,
+            labs: labsCount
+          }
+        };
+      })
+    );
+
+    // 3. User Role Distribution (Donut / Pie Chart)
+    const roleDistribution = [
+      { label: 'Administrators', value: totalAdmins, color: '#0D9488' },
+      { label: 'Physicians/Doctors', value: totalDoctors, color: '#10B981' },
+      { label: 'Clinical Staff & Lab', value: totalStaff, color: '#F59E0B' },
+      { label: 'Patients', value: totalPatients, color: '#6366F1' }
+    ];
+
+    // 4. Hospital Bed Utilization (Donut)
+    const bedUtilization = [
+      { label: 'Occupied Beds', value: occupiedBeds, color: '#E11D48' },
+      { label: 'Available Clean', value: availableBeds, color: '#10B981' },
+      { label: 'Maintenance / Other', value: Math.max(0, totalBeds - (occupiedBeds + availableBeds)), color: '#94A3B8' }
+    ];
+
+    res.status(200).json({
+      success: true,
+      stats: {
+        totalAdmins,
+        activeAdmins,
+        blockedAdmins,
+        totalDoctors,
+        totalStaff,
+        totalPatients,
+        totalDepartments,
+        totalBeds,
+        occupiedBeds,
+        availableBeds,
+        totalLabTests,
+        totalAppointments,
+        completedAppointments,
+        cancelledAppointments
+      },
+      charts: {
+        platformTrend,
+        adminCapacityBreakdown,
+        roleDistribution,
+        bedUtilization
+      }
     });
   } catch (error) {
     next(error);

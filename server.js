@@ -119,6 +119,7 @@ app.use('/api/prescriptions', require('./routes/prescriptionRoutes'));
 app.use('/api/medical-records', require('./routes/medicalRecordRoutes'));
 app.use('/api/reports', require('./routes/reportRoutes'));
 app.use('/api/settings', require('./routes/settingRoutes'));
+app.use('/api/quota-requests', require('./routes/quotaRequestRoutes'));
 
 // Serve frontend production build if present (SPA fallback)
 const distPath = path.join(__dirname, '../frontend/dist');

@@ -1,5 +1,6 @@
 const Department = require('../models/Department');
 const DoctorProfile = require('../models/DoctorProfile');
+const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
 
 // Default initial clinical departments
@@ -183,6 +184,32 @@ exports.createDepartment = async (req, res, next) => {
         success: false,
         message: 'Department Name and Unique Code are required.'
       });
+    }
+
+    // SuperAdmin Quotas & Permissions Check for Admin
+    if (req.user && req.user.role === 'admin') {
+      const adminUser = await User.findById(req.user.id);
+      if (adminUser) {
+        if (adminUser.permissions?.canManageDepartments === false) {
+          return res.status(403).json({
+            success: false,
+            message: 'Permission denied: Super Administrator has restricted your permission to add departments.'
+          });
+        }
+        const maxDepartments = adminUser.quotas?.maxDepartments ?? 20;
+        const currentCount = await Department.countDocuments({});
+        if (maxDepartments > 0 && currentCount >= maxDepartments) {
+          return res.status(403).json({
+            success: false,
+            quotaExceeded: true,
+            resourceType: 'departments',
+            resourceLabel: 'Clinical Departments',
+            currentUsage: currentCount,
+            currentLimit: maxDepartments,
+            message: `Department quota limit reached (${currentCount}/${maxDepartments}). Please submit a quota extension request to the Super Administrator.`
+          });
+        }
+      }
     }
 
     const cleanName = name.trim();

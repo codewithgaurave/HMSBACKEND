@@ -154,6 +154,8 @@ exports.login = async (req, res, next) => {
         phone: user.phone,
         avatar: user.avatar || '',
         status: user.status,
+        quotas: user.quotas || {},
+        permissions: user.permissions || {},
         lastLogin: user.lastLogin
       }
     });
@@ -186,6 +188,8 @@ exports.getMe = async (req, res, next) => {
         phone: user.phone,
         avatar: user.avatar || '',
         status: user.status,
+        quotas: user.quotas || {},
+        permissions: user.permissions || {},
         createdAt: user.createdAt,
         lastLogin: user.lastLogin
       },
