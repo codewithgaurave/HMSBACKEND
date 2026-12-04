@@ -48,6 +48,7 @@ exports.getAllDoctors = async (req, res, next) => {
       minExperience,
       maxFee,
       sortBy,
+      status,
       page,
       limit
     } = req.query;
@@ -79,10 +80,15 @@ exports.getAllDoctors = async (req, res, next) => {
       select: 'name email phone avatar status hospitalAdmin createdBy'
     });
 
-    // Filter active doctors and never expose private/privileged fields
-    // Multi-tenant SaaS: If an admin is requesting, only return doctors belonging to that admin
+    // Public/doctor directories expose only active accounts.
+    // Hospital admin can see active and inactive doctors for account management.
     let doctors = doctorProfiles.filter(dp => {
-      if (!dp.user || dp.user.status !== 'active') return false;
+      if (!dp.user) return false;
+      if (!(req.user && ['admin', 'superadmin'].includes(req.user.role))) {
+        if (dp.user.status !== 'active') return false;
+      } else if (req.user.role === 'admin' && status && status !== 'All' && status !== 'all') {
+        if (dp.user.status !== status) return false;
+      }
       if (req.user && req.user.role === 'admin') {
         const adminIdStr = req.user.id.toString();
         const hospStr = dp.user.hospitalAdmin ? dp.user.hospitalAdmin.toString() : '';
@@ -156,6 +162,19 @@ exports.getDoctorById = async (req, res, next) => {
     }).populate('user', 'name email phone avatar status');
 
     if (!profile) {
+      return res.status(404).json({ success: false, message: 'Doctor profile not found.' });
+    }
+    const canViewInactive =
+      (req.user && ['admin', 'superadmin'].includes(req.user.role)) ||
+      (req.user && req.user.role === 'doctor' && profile.user?._id?.toString() === req.user.id);
+    if (
+      req.user?.role === 'admin' &&
+      profile.user?.hospitalAdmin?.toString() !== req.user.id &&
+      profile.user?.createdBy?.toString() !== req.user.id
+    ) {
+      return res.status(403).json({ success: false, message: 'Access denied: Doctor belongs to another hospital.' });
+    }
+    if (profile.user?.status !== 'active' && !canViewInactive) {
       return res.status(404).json({ success: false, message: 'Doctor profile not found.' });
     }
 
@@ -1059,4 +1078,3 @@ exports.deleteDoctor = async (req, res, next) => {
     next(error);
   }
 };
-

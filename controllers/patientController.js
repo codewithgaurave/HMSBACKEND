@@ -10,6 +10,7 @@ const LabRequest = require('../models/LabRequest');
 const Bed = require('../models/Bed');
 const BedAllocationHistory = require('../models/BedAllocationHistory');
 const AuditLog = require('../models/AuditLog');
+const { getNurseAssignments } = require('../utils/nursingAssignments');
 
 // @desc    Get all patients with search & pagination (Admin, Doctor)
 // @route   GET /api/patients
@@ -26,14 +27,29 @@ exports.getAllPatients = async (req, res, next) => {
         { hospitalAdmin: req.user.id },
         { createdBy: req.user.id }
       ];
+    } else if (req.user && req.user.role === 'doctor') {
+      const appointmentPatientIds = await Appointment.find({ doctor: req.user.id }).distinct('patient');
+      userQuery._id = { $in: appointmentPatientIds };
+    } else if (req.user && req.user.role === 'nurse') {
+      const tenantId = req.user.hospitalAdmin || req.user.createdBy;
+      const assignments = await getNurseAssignments(req.user.id, tenantId);
+      const patientIds = assignments.flatMap((assignment) =>
+        assignment.patients.map((bed) => bed.currentPatient._id)
+      );
+      userQuery._id = { $in: [...new Set(patientIds.map((id) => id.toString()))] };
     }
 
     if (search) {
+      const matchingProfiles = await PatientProfile.find({
+        uhid: { $regex: search, $options: 'i' }
+      }).select('user');
+      const matchingPatientIds = matchingProfiles.map((profile) => profile.user);
       const searchCond = {
         $or: [
           { name: { $regex: search, $options: 'i' } },
           { email: { $regex: search, $options: 'i' } },
-          { phone: { $regex: search, $options: 'i' } }
+          { phone: { $regex: search, $options: 'i' } },
+          ...(matchingPatientIds.length ? [{ _id: { $in: matchingPatientIds } }] : [])
         ]
       };
       if (userQuery.$or) {
@@ -60,6 +76,16 @@ exports.getAllPatients = async (req, res, next) => {
       acc[prof.user.toString()] = prof;
       return acc;
     }, {});
+
+    // Backfill UHID for profiles created before the identifier was introduced.
+    await Promise.all(
+      profiles
+        .filter((profile) => !profile.uhid)
+        .map(async (profile) => {
+          profile.uhid = `UHID-${new Date().getFullYear()}-${require('crypto').randomBytes(4).toString('hex').toUpperCase()}`;
+          await profile.save();
+        })
+    );
 
     const enrichedPatients = patients.map(p => ({
       user: p,
@@ -98,10 +124,31 @@ exports.getPatientById = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Patient not found.' });
     }
 
+    if (req.user.role === 'admin') {
+      if (
+        user.hospitalAdmin?.toString() !== req.user.id &&
+        user.createdBy?.toString() !== req.user.id
+      ) {
+        return res.status(403).json({ success: false, message: 'Forbidden: Patient belongs to another hospital.' });
+      }
+    }
+    if (req.user.role === 'doctor') {
+      const relationship = await Appointment.exists({
+        doctor: req.user.id,
+        patient: patientUserId
+      });
+      if (!relationship) {
+        return res.status(403).json({ success: false, message: 'Forbidden: No authorized clinical relationship with this patient.' });
+      }
+    }
+
     let profile = await PatientProfile.findOne({ user: user._id });
     if (!profile) {
       // create empty default profile if not yet created
       profile = await PatientProfile.create({ user: user._id });
+    } else if (!profile.uhid) {
+      profile.uhid = `UHID-${new Date().getFullYear()}-${require('crypto').randomBytes(4).toString('hex').toUpperCase()}`;
+      await profile.save();
     }
 
     res.status(200).json({
@@ -152,6 +199,14 @@ exports.updatePatientProfile = async (req, res, next) => {
     const user = await User.findById(patientUserId);
     if (!user) {
       return res.status(404).json({ success: false, message: 'Patient user not found.' });
+    }
+    if (req.user.role === 'admin') {
+      if (
+        user.hospitalAdmin?.toString() !== req.user.id &&
+        user.createdBy?.toString() !== req.user.id
+      ) {
+        return res.status(403).json({ success: false, message: 'Forbidden: Patient belongs to another hospital.' });
+      }
     }
 
     let emailChanged = false;
@@ -306,6 +361,20 @@ exports.getPatientDashboard = async (req, res, next) => {
     const patient = await User.findById(patientUserId).select('-password');
     if (!patient || patient.role !== 'patient') {
       return res.status(404).json({ success: false, message: 'Patient not found.' });
+    }
+    if (req.user.role === 'admin') {
+      if (
+        patient.hospitalAdmin?.toString() !== req.user.id &&
+        patient.createdBy?.toString() !== req.user.id
+      ) {
+        return res.status(403).json({ success: false, message: 'Forbidden: Patient belongs to another hospital.' });
+      }
+    }
+    if (req.user.role === 'doctor') {
+      const relationship = await Appointment.exists({ doctor: req.user.id, patient: patientUserId });
+      if (!relationship) {
+        return res.status(403).json({ success: false, message: 'Forbidden: No authorized clinical relationship with this patient.' });
+      }
     }
 
     const todayStart = new Date();
@@ -611,6 +680,25 @@ exports.getPatientHistory = async (req, res, next) => {
       });
     }
 
+    const patient = await User.findById(patientUserId).select('role hospitalAdmin createdBy');
+    if (!patient || patient.role !== 'patient') {
+      return res.status(404).json({ success: false, message: 'Patient not found.' });
+    }
+    if (req.user.role === 'admin') {
+      if (
+        patient.hospitalAdmin?.toString() !== req.user.id &&
+        patient.createdBy?.toString() !== req.user.id
+      ) {
+        return res.status(403).json({ success: false, message: 'Forbidden: Patient belongs to another hospital.' });
+      }
+    }
+    if (req.user.role === 'doctor') {
+      const relationship = await Appointment.exists({ doctor: req.user.id, patient: patientUserId });
+      if (!relationship) {
+        return res.status(403).json({ success: false, message: 'Forbidden: No authorized clinical relationship with this patient.' });
+      }
+    }
+
     const appointments = await Appointment.find({ patient: patientUserId })
       .populate('doctor', 'name email phone')
       .sort({ appointmentDate: -1 });
@@ -659,6 +747,14 @@ exports.deletePatient = async (req, res, next) => {
     if (!user && !profile) {
       return res.status(404).json({ success: false, message: 'Patient record not found.' });
     }
+    if (
+      user &&
+      user.role === 'patient' &&
+      user.hospitalAdmin?.toString() !== req.user.id &&
+      user.createdBy?.toString() !== req.user.id
+    ) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Patient belongs to another hospital.' });
+    }
 
     if (profile) {
       await PatientProfile.findByIdAndDelete(profile._id);
@@ -684,4 +780,3 @@ exports.deletePatient = async (req, res, next) => {
     next(error);
   }
 };
-

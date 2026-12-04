@@ -23,11 +23,37 @@ exports.createRecord = async (req, res, next) => {
       recordedDate
     } = req.body;
 
+    if (typeof title !== 'string' || title.trim().length < 3 || title.trim().length > 200) {
+      return res.status(400).json({ success: false, message: 'Record title must be between 3 and 200 characters.' });
+    }
+    if (symptoms && typeof symptoms !== 'string') {
+      return res.status(400).json({ success: false, message: 'Symptoms must be text.' });
+    }
+    if (followUpDate) {
+      const followUp = new Date(followUpDate);
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      if (Number.isNaN(followUp.getTime()) || followUp < today) {
+        return res.status(400).json({ success: false, message: 'Follow-up date cannot be in the past.' });
+      }
+    }
+
     if (!patientId || !title || (!description && !diagnosis)) {
       return res.status(400).json({
         success: false,
         message: 'Patient, title, and clinical description or diagnosis are required.'
       });
+    }
+
+    if (req.user.role === 'admin') {
+      const patient = await require('../models/User').findOne({
+        _id: patientId,
+        role: 'patient',
+        $or: [{ hospitalAdmin: req.user.id }, { createdBy: req.user.id }]
+      });
+      if (!patient) {
+        return res.status(403).json({ success: false, message: 'Access denied: Patient is outside your hospital.' });
+      }
     }
 
     // Role check: If doctor, enforce clinical relationship with the patient
@@ -43,6 +69,18 @@ exports.createRecord = async (req, res, next) => {
           message: 'Access denied: You cannot create medical records for patients without an authorized clinical appointment.'
         });
       }
+
+      const patient = await require('../models/User').findOne({
+        _id: patientId,
+        role: 'patient',
+        $or: [
+          { hospitalAdmin: req.user.hospitalAdmin || req.user.id },
+          { createdBy: req.user.hospitalAdmin || req.user.id }
+        ]
+      });
+      if (!patient) {
+        return res.status(403).json({ success: false, message: 'Access denied: Patient is outside your hospital.' });
+      }
     }
 
     // If linked to an appointment, perform integrity checks
@@ -50,6 +88,12 @@ exports.createRecord = async (req, res, next) => {
       const appointment = await Appointment.findById(appointmentId);
       if (!appointment) {
         return res.status(404).json({ success: false, message: 'Associated appointment not found.' });
+      }
+      if (
+        req.user.role === 'admin' &&
+        appointment.hospitalAdmin?.toString() !== req.user.id
+      ) {
+        return res.status(403).json({ success: false, message: 'Access denied: Appointment belongs to another hospital.' });
       }
 
       if (req.user.role === 'doctor' && appointment.doctor.toString() !== req.user.id) {
@@ -83,6 +127,9 @@ exports.createRecord = async (req, res, next) => {
     const record = await MedicalRecord.create({
       patient: patientId,
       doctor: req.user.id,
+      hospitalAdmin: req.user.role === 'admin'
+        ? req.user.id
+        : (req.user.hospitalAdmin || req.user.createdBy || null),
       appointment: appointmentId || null,
       recordType: recordType || 'Consultation',
       title,
@@ -158,7 +205,21 @@ exports.getRecords = async (req, res, next) => {
         query.doctor = req.user.id;
       }
     } else if (req.user.role === 'admin') {
-      if (patientId) query.patient = patientId;
+      query.$or = [
+        { hospitalAdmin: req.user.id },
+        { doctor: req.user.id }
+      ];
+      if (patientId) {
+        const patient = await require('../models/User').findOne({
+          _id: patientId,
+          role: 'patient',
+          $or: [{ hospitalAdmin: req.user.id }, { createdBy: req.user.id }]
+        });
+        if (!patient) {
+          return res.status(403).json({ success: false, message: 'Access denied: Patient is outside your hospital.' });
+        }
+        query.patient = patientId;
+      }
     }
 
     if (recordType && recordType !== 'All') {
@@ -217,6 +278,17 @@ exports.getRecordById = async (req, res, next) => {
         if (!hasRelationship) {
           return res.status(403).json({ success: false, message: 'Access denied.' });
         }
+      }
+    }
+
+    if (req.user.role === 'admin') {
+      const patient = await require('../models/User').findById(record.patient._id).select('hospitalAdmin createdBy');
+      const belongsToAdmin =
+        record.hospitalAdmin?.toString() === req.user.id ||
+        patient?.hospitalAdmin?.toString() === req.user.id ||
+        patient?.createdBy?.toString() === req.user.id;
+      if (!belongsToAdmin) {
+        return res.status(403).json({ success: false, message: 'Access denied.' });
       }
     }
 

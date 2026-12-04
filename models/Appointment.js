@@ -47,6 +47,18 @@ const appointmentSchema = new mongoose.Schema(
       trim: true,
       default: ''
     },
+    vitals: {
+      bloodPressure: { type: String, trim: true, default: '' },
+      temperature: { type: String, trim: true, default: '' },
+      pulse: { type: String, trim: true, default: '' },
+      spo2: { type: String, trim: true, default: '' },
+      weight: { type: String, trim: true, default: '' },
+      recordedAt: { type: Date, default: null }
+    },
+    followUpDate: {
+      type: Date,
+      default: null
+    },
     // Multi-tenant: Belongs to specific Hospital Admin
     hospitalAdmin: {
       type: mongoose.Schema.Types.ObjectId,

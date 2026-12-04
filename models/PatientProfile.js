@@ -1,4 +1,11 @@
 const mongoose = require('mongoose');
+const crypto = require('crypto');
+
+const generateUHID = () => {
+  const year = new Date().getFullYear();
+  const suffix = crypto.randomBytes(4).toString('hex').toUpperCase();
+  return `UHID-${year}-${suffix}`;
+};
 
 const patientProfileSchema = new mongoose.Schema(
   {
@@ -7,6 +14,13 @@ const patientProfileSchema = new mongoose.Schema(
       ref: 'User',
       required: true,
       unique: true
+    },
+    uhid: {
+      type: String,
+      unique: true,
+      sparse: true,
+      uppercase: true,
+      trim: true
     },
     dateOfBirth: {
       type: Date
@@ -52,5 +66,17 @@ const patientProfileSchema = new mongoose.Schema(
     timestamps: true
   }
 );
+
+patientProfileSchema.pre('validate', async function (next) {
+  if (this.uhid) return next();
+
+  let uhid;
+  do {
+    uhid = generateUHID();
+  } while (await mongoose.model('PatientProfile').exists({ uhid }));
+
+  this.uhid = uhid;
+  next();
+});
 
 module.exports = mongoose.model('PatientProfile', patientProfileSchema);

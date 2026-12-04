@@ -28,7 +28,7 @@ router.patch('/:id/block', authorize('superadmin'), blockAdmin);
 
 router
   .route('/')
-  .get(authorize('superadmin', 'admin'), getUsers)
+  .get(authorize('superadmin', 'admin', 'nurse'), getUsers)
   .post(authorize('superadmin', 'admin'), createUser);
 
 router

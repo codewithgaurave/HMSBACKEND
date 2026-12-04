@@ -268,6 +268,26 @@ exports.getAdminDashboardStats = async (req, res, next) => {
       { label: 'Laboratory Staff', value: totalLabStaff, color: '#8B5CF6' }
     ];
 
+    // ==================== 7. ESTIMATED REVENUE MIS (TENANT-SCOPED) ==================== //
+    let consultationRevenue = 0;
+    apptsByDoctor.forEach((item) => {
+      const docIdStr = item._id ? item._id.toString() : '';
+      const dp = allDoctorProfiles.find((p) => p.user && p.user._id.toString() === docIdStr);
+      const fee = dp ? Number(dp.consultationFee || 0) : 0;
+      consultationRevenue += (item.completed || 0) * fee;
+    });
+
+    const completedLabDocs = await LabRequest.find({
+      ...labScope,
+      status: { $in: ['Completed', 'Published', 'Reviewed'] }
+    }).populate('labTest', 'price');
+
+    const labRevenue = completedLabDocs.reduce((sum, reqDoc) => {
+      return sum + (reqDoc.labTest?.price ? Number(reqDoc.labTest.price) : 0);
+    }, 0);
+
+    const estimatedRevenue = consultationRevenue + labRevenue;
+
     res.status(200).json({
       success: true,
       stats: {
@@ -280,7 +300,10 @@ exports.getAdminDashboardStats = async (req, res, next) => {
         completedAppointments,
         cancelledAppointments,
         pendingLabTests,
-        completedLabTests
+        completedLabTests,
+        consultationRevenue,
+        labRevenue,
+        estimatedRevenue
       },
       charts: {
         daysTrend,

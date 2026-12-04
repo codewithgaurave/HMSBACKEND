@@ -62,6 +62,11 @@ const medicalRecordSchema = new mongoose.Schema(
     followUpDate: {
       type: Date
     },
+    hospitalAdmin: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null
+    },
     recordedDate: {
       type: Date,
       default: Date.now

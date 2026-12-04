@@ -18,6 +18,17 @@ exports.getUsers = async (req, res, next) => {
     if (req.user.role === 'superadmin') {
       if (role && role !== 'all') {
         query.role = role;
+      } else if (req.user.role === 'nurse') {
+        const tenantId = req.user.hospitalAdmin || req.user.createdBy;
+        query.role = 'nurse';
+        query.status = 'active';
+        query._id = req.user.id;
+        if (tenantId) {
+          query.$or = [
+            { hospitalAdmin: tenantId },
+            { createdBy: tenantId }
+          ];
+        }
       } else {
         query.role = 'admin';
       }
@@ -187,7 +198,7 @@ exports.createUser = async (req, res, next) => {
           }
         }
 
-        if (role === 'lab' || role === 'staff') {
+        if (role === 'lab' || role === 'staff' || role === 'nurse') {
           if (adminUser.permissions?.canManageStaffs === false) {
             return res.status(403).json({
               success: false,
@@ -195,7 +206,7 @@ exports.createUser = async (req, res, next) => {
             });
           }
           const maxStaffs = adminUser.quotas?.maxStaffs ?? 50;
-          const currentStaffsCount = await User.countDocuments({ role: { $in: ['lab', 'staff'] }, createdBy: adminUser._id });
+          const currentStaffsCount = await User.countDocuments({ role: { $in: ['lab', 'staff', 'nurse'] }, createdBy: adminUser._id });
           if (maxStaffs > 0 && currentStaffsCount >= maxStaffs) {
             return res.status(403).json({
               success: false,
@@ -353,6 +364,17 @@ exports.updateUser = async (req, res, next) => {
     }
     if (req.user.role === 'admin' && user.role === 'superadmin') {
       return res.status(403).json({ success: false, message: 'Admin cannot modify Superadmin status.' });
+    }
+    if (req.user.role === 'admin') {
+      const belongsToAdmin =
+        user.hospitalAdmin?.toString() === req.user.id ||
+        user.createdBy?.toString() === req.user.id;
+      if (!belongsToAdmin) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied: User belongs to another hospital.'
+        });
+      }
     }
 
     if (req.user.id === user._id.toString()) {
@@ -516,6 +538,17 @@ exports.toggleUserStatus = async (req, res, next) => {
     }
     if (req.user.role === 'admin' && user.role === 'superadmin') {
       return res.status(403).json({ success: false, message: 'Admin cannot modify Superadmin status.' });
+    }
+    if (req.user.role === 'admin') {
+      const belongsToAdmin =
+        user.hospitalAdmin?.toString() === req.user.id ||
+        user.createdBy?.toString() === req.user.id;
+      if (!belongsToAdmin) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied: User belongs to another hospital.'
+        });
+      }
     }
 
     if (req.user.id === user._id.toString()) {
@@ -910,5 +943,3 @@ exports.getAdminOverview = async (req, res, next) => {
     next(error);
   }
 };
-
-

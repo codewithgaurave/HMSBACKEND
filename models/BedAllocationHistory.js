@@ -113,6 +113,11 @@ const bedAllocationHistorySchema = new mongoose.Schema(
     dischargeNotes: {
       type: String,
       default: ''
+    },
+    hospitalAdmin: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null
     }
   },
   {

@@ -1,5 +1,6 @@
 const HospitalSetting = require('../models/HospitalSetting');
 const AuditLog = require('../models/AuditLog');
+const Branch = require('../models/Branch');
 
 // @desc    Get active hospital configurations and appointment policies
 // @route   GET /api/settings
@@ -114,6 +115,126 @@ exports.updateHospitalSettings = async (req, res, next) => {
       message: 'Hospital settings successfully updated.',
       settings
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const getSettingsTenantId = (user) =>
+  user.role === 'admin' ? user.id : user.hospitalAdmin || user.createdBy || null;
+
+exports.getBranches = async (req, res, next) => {
+  try {
+    const tenantId = getSettingsTenantId(req.user);
+    const query = tenantId ? { hospitalAdmin: tenantId } : {};
+    if (req.query.activeOnly === 'true') query.isActive = true;
+    const branches = await Branch.find(query).sort({ isMain: -1, name: 1 });
+    res.status(200).json({ success: true, count: branches.length, branches });
+  } catch (error) {
+    next(error);
+  }
+};
+
+exports.createBranch = async (req, res, next) => {
+  try {
+    const { name, code, address, phone, email, timezone, isMain } = req.body;
+    if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 150) {
+      return res.status(400).json({ success: false, message: 'Branch name must be between 2 and 150 characters.' });
+    }
+    if (typeof code !== 'string' || !/^[A-Z0-9-]{2,30}$/i.test(code.trim())) {
+      return res.status(400).json({ success: false, message: 'Branch code must contain 2-30 letters, numbers, or hyphens.' });
+    }
+    if (typeof address !== 'string' || address.trim().length < 5 || address.trim().length > 500) {
+      return res.status(400).json({ success: false, message: 'Branch address must be between 5 and 500 characters.' });
+    }
+    if (phone && !/^[6-9]\d{9}$/.test(String(phone).trim())) {
+      return res.status(400).json({ success: false, message: 'Branch phone must be a 10-digit Indian mobile number.' });
+    }
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      return res.status(400).json({ success: false, message: 'A valid branch email is required.' });
+    }
+    const tenantId = getSettingsTenantId(req.user);
+    if (!tenantId) {
+      return res.status(403).json({ success: false, message: 'Hospital tenant could not be determined.' });
+    }
+    if (isMain) {
+      await Branch.updateMany({ hospitalAdmin: tenantId }, { $set: { isMain: false } });
+    }
+    const branch = await Branch.create({
+      name: name.trim(),
+      code: code.trim().toUpperCase(),
+      address: address.trim(),
+      phone: phone ? String(phone).trim() : '',
+      email: email ? email.trim().toLowerCase() : '',
+      timezone: timezone || 'Asia/Kolkata',
+      isActive: true,
+      isMain: Boolean(isMain),
+      hospitalAdmin: tenantId,
+      createdBy: req.user.id
+    });
+    await AuditLog.create({
+      action: 'BRANCH_CREATED',
+      performedBy: req.user.id,
+      role: req.user.role,
+      targetEntity: 'Branch',
+      targetId: branch._id.toString(),
+      details: { name: branch.name, code: branch.code }
+    });
+    res.status(201).json({ success: true, message: 'Branch created.', branch });
+  } catch (error) {
+    if (error?.code === 11000) {
+      return res.status(409).json({ success: false, message: 'A branch with this code already exists.' });
+    }
+    next(error);
+  }
+};
+
+exports.updateBranch = async (req, res, next) => {
+  try {
+    const tenantId = getSettingsTenantId(req.user);
+    const branch = await Branch.findOne({ _id: req.params.id, ...(tenantId ? { hospitalAdmin: tenantId } : {}) });
+    if (!branch) return res.status(404).json({ success: false, message: 'Branch not found.' });
+
+    if (req.body.name !== undefined) {
+      if (typeof req.body.name !== 'string' || req.body.name.trim().length < 2) {
+        return res.status(400).json({ success: false, message: 'Invalid branch name.' });
+      }
+      branch.name = req.body.name.trim();
+    }
+    if (req.body.address !== undefined) branch.address = String(req.body.address).trim();
+    if (req.body.phone !== undefined) branch.phone = String(req.body.phone).trim();
+    if (req.body.email !== undefined) branch.email = String(req.body.email).trim().toLowerCase();
+    if (req.body.timezone !== undefined) branch.timezone = String(req.body.timezone).trim();
+    if (req.body.isActive !== undefined) branch.isActive = Boolean(req.body.isActive);
+    if (req.body.isMain === true) {
+      await Branch.updateMany({ hospitalAdmin: tenantId, _id: { $ne: branch._id } }, { $set: { isMain: false } });
+      branch.isMain = true;
+    }
+    await branch.save();
+    await AuditLog.create({
+      action: 'BRANCH_UPDATED',
+      performedBy: req.user.id,
+      role: req.user.role,
+      targetEntity: 'Branch',
+      targetId: branch._id.toString(),
+      details: { name: branch.name, isActive: branch.isActive }
+    });
+    res.status(200).json({ success: true, message: 'Branch updated.', branch });
+  } catch (error) {
+    next(error);
+  }
+};
+
+exports.deleteBranch = async (req, res, next) => {
+  try {
+    const tenantId = getSettingsTenantId(req.user);
+    const branch = await Branch.findOne({ _id: req.params.id, ...(tenantId ? { hospitalAdmin: tenantId } : {}) });
+    if (!branch) return res.status(404).json({ success: false, message: 'Branch not found.' });
+    if (branch.isMain) {
+      return res.status(400).json({ success: false, message: 'The main branch cannot be deleted.' });
+    }
+    await branch.deleteOne();
+    res.status(200).json({ success: true, message: 'Branch deleted.' });
   } catch (error) {
     next(error);
   }

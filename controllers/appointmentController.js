@@ -2,6 +2,7 @@ const Appointment = require('../models/Appointment');
 const DoctorProfile = require('../models/DoctorProfile');
 const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
+const mongoose = require('mongoose');
 
 // @desc    Book an appointment
 // @route   POST /api/appointments
@@ -9,12 +10,34 @@ const AuditLog = require('../models/AuditLog');
 exports.bookAppointment = async (req, res, next) => {
   try {
     let { doctorId, patientId, appointmentDate, timeSlot, reasonForVisit, notes } = req.body;
+    if (
+      (patientId && !mongoose.isValidObjectId(patientId)) ||
+      (doctorId && !mongoose.isValidObjectId(doctorId))
+    ) {
+      return res.status(400).json({ success: false, message: 'Invalid patient or doctor identifier.' });
+    }
+    if (typeof reasonForVisit !== 'string' || reasonForVisit.trim().length < 3 || reasonForVisit.trim().length > 500) {
+      return res.status(400).json({ success: false, message: 'Reason for visit must be between 3 and 500 characters.' });
+    }
 
     // If patient is booking, enforce patient is themselves
     if (req.user.role === 'patient') {
       patientId = req.user.id;
     } else if (!patientId) {
       return res.status(400).json({ success: false, message: 'Patient ID is required.' });
+    }
+
+    const patient = await User.findOne({ _id: patientId, role: 'patient', status: 'active' });
+    if (!patient) {
+      return res.status(404).json({ success: false, message: 'Active patient not found.' });
+    }
+    if (req.user.role === 'admin') {
+      const belongsToAdmin =
+        patient.hospitalAdmin?.toString() === req.user.id ||
+        patient.createdBy?.toString() === req.user.id;
+      if (!belongsToAdmin) {
+        return res.status(403).json({ success: false, message: 'Patient is outside your hospital.' });
+      }
     }
 
     if (!doctorId || !appointmentDate || !timeSlot || !timeSlot.start || !timeSlot.end || !reasonForVisit) {
@@ -41,6 +64,14 @@ exports.bookAppointment = async (req, res, next) => {
     const doctor = await User.findOne({ _id: doctorId, role: 'doctor', status: 'active' });
     if (!doctor) {
       return res.status(404).json({ success: false, message: 'Active doctor not found.' });
+    }
+    if (req.user.role === 'admin') {
+      const doctorBelongsToAdmin =
+        doctor.hospitalAdmin?.toString() === req.user.id ||
+        doctor.createdBy?.toString() === req.user.id;
+      if (!doctorBelongsToAdmin) {
+        return res.status(403).json({ success: false, message: 'Doctor is outside your hospital.' });
+      }
     }
 
     const doctorProfile = await DoctorProfile.findOne({ user: doctorId });
@@ -217,6 +248,15 @@ exports.getAppointmentById = async (req, res, next) => {
     ) {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
+    if (req.user.role === 'admin') {
+      if (
+        appointment.hospitalAdmin?.toString() !== req.user.id &&
+        appointment.patient?.hospitalAdmin?.toString() !== req.user.id &&
+        appointment.patient?.createdBy?.toString() !== req.user.id
+      ) {
+        return res.status(403).json({ success: false, message: 'Access denied: Appointment belongs to another hospital.' });
+      }
+    }
 
     res.status(200).json({
       success: true,
@@ -270,6 +310,10 @@ exports.updateAppointmentStatus = async (req, res, next) => {
           success: false,
           message: 'Access denied: You can only update appointments assigned to your schedule.'
         });
+      }
+    } else if (req.user.role === 'admin') {
+      if (appointment.hospitalAdmin?.toString() !== req.user.id) {
+        return res.status(403).json({ success: false, message: 'Access denied: Appointment belongs to another hospital.' });
       }
     }
 
@@ -358,6 +402,9 @@ exports.rescheduleAppointment = async (req, res, next) => {
     if (req.user.role === 'doctor' && appointment.doctor.toString() !== req.user.id) {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
+    if (req.user.role === 'admin' && appointment.hospitalAdmin?.toString() !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Access denied: Appointment belongs to another hospital.' });
+    }
 
     const newDate = new Date(appointmentDate);
     newDate.setHours(0, 0, 0, 0);
@@ -420,6 +467,9 @@ exports.deleteAppointment = async (req, res, next) => {
     if (!appointment) {
       return res.status(404).json({ success: false, message: 'Appointment not found.' });
     }
+    if (req.user.role === 'admin' && appointment.hospitalAdmin?.toString() !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Access denied: Appointment belongs to another hospital.' });
+    }
 
     await Appointment.findByIdAndDelete(req.params.id);
 
@@ -445,4 +495,54 @@ exports.deleteAppointment = async (req, res, next) => {
   }
 };
 
+// @desc    Record or update OPD Vitals & Follow-up date for an appointment
+// @route   PATCH /api/appointments/:id/vitals
+// @access  Private (Doctor, Admin, Superadmin)
+exports.updateAppointmentVitals = async (req, res, next) => {
+  try {
+    const { bloodPressure, temperature, pulse, spo2, weight, followUpDate, notes } = req.body;
+    const appointment = await Appointment.findById(req.params.id);
 
+    if (!appointment) {
+      return res.status(404).json({ success: false, message: 'Appointment not found.' });
+    }
+
+    if (req.user.role === 'doctor' && appointment.doctor.toString() !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Not authorized to update vitals for this appointment.' });
+    }
+
+    if (
+      req.user.role === 'admin' &&
+      appointment.hospitalAdmin &&
+      appointment.hospitalAdmin.toString() !== req.user.id
+    ) {
+      return res.status(403).json({ success: false, message: 'Not authorized for this hospital tenant.' });
+    }
+
+    appointment.vitals = {
+      bloodPressure: bloodPressure !== undefined ? String(bloodPressure).trim() : (appointment.vitals?.bloodPressure || ''),
+      temperature: temperature !== undefined ? String(temperature).trim() : (appointment.vitals?.temperature || ''),
+      pulse: pulse !== undefined ? String(pulse).trim() : (appointment.vitals?.pulse || ''),
+      spo2: spo2 !== undefined ? String(spo2).trim() : (appointment.vitals?.spo2 || ''),
+      weight: weight !== undefined ? String(weight).trim() : (appointment.vitals?.weight || ''),
+      recordedAt: new Date()
+    };
+
+    if (followUpDate !== undefined) {
+      appointment.followUpDate = followUpDate ? new Date(followUpDate) : null;
+    }
+    if (notes !== undefined) {
+      appointment.notes = String(notes).trim();
+    }
+
+    await appointment.save();
+
+    res.status(200).json({
+      success: true,
+      message: 'OPD vitals & follow-up updated successfully.',
+      appointment
+    });
+  } catch (error) {
+    next(error);
+  }
+};

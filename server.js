@@ -7,6 +7,7 @@ const path = require('path');
 const rateLimit = require('express-rate-limit');
 const connectDB = require('./config/db');
 const errorHandler = require('./middleware/errorMiddleware');
+const { processScheduledNotifications } = require('./controllers/notificationController');
 
 // Load environment variables
 dotenv.config();
@@ -120,6 +121,18 @@ app.use('/api/medical-records', require('./routes/medicalRecordRoutes'));
 app.use('/api/reports', require('./routes/reportRoutes'));
 app.use('/api/settings', require('./routes/settingRoutes'));
 app.use('/api/quota-requests', require('./routes/quotaRequestRoutes'));
+app.use('/api/emergency', require('./routes/emergencyRoutes'));
+app.use('/api/radiology', require('./routes/radiologyRoutes'));
+app.use('/api/ot', require('./routes/otRoutes'));
+app.use('/api/billing', require('./routes/billingRoutes'));
+app.use('/api/accounts', require('./routes/accountsRoutes'));
+app.use('/api/insurance', require('./routes/insuranceRoutes'));
+app.use('/api/nursing', require('./routes/nursingRoutes'));
+app.use('/api/blood-bank', require('./routes/bloodBankRoutes'));
+app.use('/api/ambulance', require('./routes/ambulanceRoutes'));
+app.use('/api/inventory', require('./routes/inventoryRoutes'));
+app.use('/api/hr', require('./routes/hrRoutes'));
+app.use('/api/notifications', require('./routes/notificationRoutes'));
 
 // Serve frontend production build if present (SPA fallback)
 const distPath = path.join(__dirname, '../frontend/dist');
@@ -141,6 +154,14 @@ if (process.env.NODE_ENV !== 'test') {
   server = app.listen(PORT, () => {
     console.log(`[Server] HMS Backend listening on port ${PORT} in ${process.env.NODE_ENV || 'development'} mode`);
   });
+  processScheduledNotifications().catch((error) => {
+    console.error(`[Notification Scheduler] ${error.message}`);
+  });
+  setInterval(() => {
+    processScheduledNotifications().catch((error) => {
+      console.error(`[Notification Scheduler] ${error.message}`);
+    });
+  }, 60 * 1000);
 
   // Handle unhandled promise rejections
   process.on('unhandledRejection', (err) => {

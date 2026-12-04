@@ -16,7 +16,9 @@ exports.getLabDashboardStats = async (req, res, next) => {
     const isLabStaff = req.user.role === 'lab';
     const labScope = req.user.role === 'admin'
       ? { hospitalAdmin: req.user.id }
-      : {};
+      : isLabStaff
+        ? { hospitalAdmin: req.user.hospitalAdmin || req.user.createdBy }
+        : {};
 
     // Base query: parallel counts
     const [
@@ -125,9 +127,11 @@ exports.getLabDashboardStats = async (req, res, next) => {
 
       const [mTotal, mReleased] = await Promise.all([
         LabRequest.countDocuments({
+          ...labScope,
           createdAt: { $gte: mStart, $lte: mEnd }
         }),
         LabRequest.countDocuments({
+          ...labScope,
           status: 'Published',
           $or: [
             { createdAt: { $gte: mStart, $lte: mEnd } },
@@ -151,6 +155,7 @@ exports.getLabDashboardStats = async (req, res, next) => {
 
     // ==================== 3. CATEGORY DISTRIBUTION AGGREGATION ==================== //
     const categoryAgg = await LabRequest.aggregate([
+      { $match: labScope },
       {
         $lookup: {
           from: 'labtests',
@@ -179,6 +184,7 @@ exports.getLabDashboardStats = async (req, res, next) => {
 
     // ==================== 4. SPECIMEN SAMPLE TYPE AGGREGATION ==================== //
     const sampleAgg = await LabRequest.aggregate([
+      { $match: labScope },
       {
         $group: {
           _id: { $ifNull: ['$sampleType', 'Blood / Serum'] },
@@ -196,8 +202,17 @@ exports.getLabDashboardStats = async (req, res, next) => {
       color: sampleColors[i % sampleColors.length]
     }));
 
+    const recentActivity = await LabRequest.find(labScope)
+      .populate('patient', 'name email')
+      .populate('labTest', 'testName testCode')
+      .populate('assignedStaff', 'name')
+      .sort({ updatedAt: -1 })
+      .limit(8)
+      .lean();
+
     res.status(200).json({
       success: true,
+      recentActivity,
       stats: {
         totalAssigned,
         pendingRequests,
@@ -1255,4 +1270,3 @@ exports.deleteLabRequest = async (req, res, next) => {
     next(error);
   }
 };
-
