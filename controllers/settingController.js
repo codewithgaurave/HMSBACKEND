@@ -2,6 +2,17 @@ const HospitalSetting = require('../models/HospitalSetting');
 const AuditLog = require('../models/AuditLog');
 const Branch = require('../models/Branch');
 
+const ensureSettingsPermission = (req, res) => {
+  if (req.user.role === 'admin' && req.user.permissions?.canManageSettings === false) {
+    res.status(403).json({
+      success: false,
+      message: 'Permission denied: Super Administrator has restricted your permission to manage hospital settings.'
+    });
+    return false;
+  }
+  return true;
+};
+
 // @desc    Get active hospital configurations and appointment policies
 // @route   GET /api/settings
 // @access  Public / Protected
@@ -42,6 +53,7 @@ exports.getHospitalSettings = async (req, res, next) => {
 // @access  Private (Admin only)
 exports.updateHospitalSettings = async (req, res, next) => {
   try {
+    if (!ensureSettingsPermission(req, res)) return;
     const {
       hospitalName,
       contactNumber,
@@ -125,6 +137,7 @@ const getSettingsTenantId = (user) =>
 
 exports.getBranches = async (req, res, next) => {
   try {
+    if (!ensureSettingsPermission(req, res)) return;
     const tenantId = getSettingsTenantId(req.user);
     const query = tenantId ? { hospitalAdmin: tenantId } : {};
     if (req.query.activeOnly === 'true') query.isActive = true;
@@ -137,6 +150,7 @@ exports.getBranches = async (req, res, next) => {
 
 exports.createBranch = async (req, res, next) => {
   try {
+    if (!ensureSettingsPermission(req, res)) return;
     const { name, code, address, phone, email, timezone, isMain } = req.body;
     if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 150) {
       return res.status(400).json({ success: false, message: 'Branch name must be between 2 and 150 characters.' });
@@ -191,6 +205,7 @@ exports.createBranch = async (req, res, next) => {
 
 exports.updateBranch = async (req, res, next) => {
   try {
+    if (!ensureSettingsPermission(req, res)) return;
     const tenantId = getSettingsTenantId(req.user);
     const branch = await Branch.findOne({ _id: req.params.id, ...(tenantId ? { hospitalAdmin: tenantId } : {}) });
     if (!branch) return res.status(404).json({ success: false, message: 'Branch not found.' });
@@ -227,6 +242,7 @@ exports.updateBranch = async (req, res, next) => {
 
 exports.deleteBranch = async (req, res, next) => {
   try {
+    if (!ensureSettingsPermission(req, res)) return;
     const tenantId = getSettingsTenantId(req.user);
     const branch = await Branch.findOne({ _id: req.params.id, ...(tenantId ? { hospitalAdmin: tenantId } : {}) });
     if (!branch) return res.status(404).json({ success: false, message: 'Branch not found.' });

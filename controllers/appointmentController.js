@@ -4,11 +4,23 @@ const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
 const mongoose = require('mongoose');
 
+const ensureAppointmentPermission = (req, res) => {
+  if (req.user.role === 'admin' && req.user.permissions?.canManageAppointments === false) {
+    res.status(403).json({
+      success: false,
+      message: 'Permission denied: Super Administrator has restricted your permission to manage appointments.'
+    });
+    return false;
+  }
+  return true;
+};
+
 // @desc    Book an appointment
 // @route   POST /api/appointments
 // @access  Private (Patient or Admin)
 exports.bookAppointment = async (req, res, next) => {
   try {
+    if (!ensureAppointmentPermission(req, res)) return;
     let { doctorId, patientId, appointmentDate, timeSlot, reasonForVisit, notes } = req.body;
     if (
       (patientId && !mongoose.isValidObjectId(patientId)) ||
@@ -171,6 +183,7 @@ exports.bookAppointment = async (req, res, next) => {
 // @access  Private
 exports.getAppointments = async (req, res, next) => {
   try {
+    if (!ensureAppointmentPermission(req, res)) return;
     const { status, doctorId, patientId, date, page = 1, limit = 10 } = req.query;
 
     const query = {};
@@ -227,6 +240,7 @@ exports.getAppointments = async (req, res, next) => {
 // @access  Private
 exports.getAppointmentById = async (req, res, next) => {
   try {
+    if (!ensureAppointmentPermission(req, res)) return;
     const appointment = await Appointment.findById(req.params.id)
       .populate('doctor', 'name email phone avatar')
       .populate('patient', 'name email phone avatar');
@@ -272,6 +286,7 @@ exports.getAppointmentById = async (req, res, next) => {
 // @access  Private
 exports.updateAppointmentStatus = async (req, res, next) => {
   try {
+    if (!ensureAppointmentPermission(req, res)) return;
     let { status, cancellationReason, notes } = req.body;
 
     const validStatuses = ['Pending', 'Confirmed', 'In Progress', 'Completed', 'Cancelled', 'Rejected'];
@@ -384,6 +399,7 @@ exports.updateAppointmentStatus = async (req, res, next) => {
 // @access  Private (Admin or Doctor)
 exports.rescheduleAppointment = async (req, res, next) => {
   try {
+    if (!ensureAppointmentPermission(req, res)) return;
     const { appointmentDate, timeSlot } = req.body;
 
     if (!appointmentDate || !timeSlot || !timeSlot.start || !timeSlot.end) {
@@ -463,6 +479,7 @@ exports.getAvailableSlots = async (req, res, next) => {
 // @access  Private/Admin
 exports.deleteAppointment = async (req, res, next) => {
   try {
+    if (!ensureAppointmentPermission(req, res)) return;
     const appointment = await Appointment.findById(req.params.id);
     if (!appointment) {
       return res.status(404).json({ success: false, message: 'Appointment not found.' });
@@ -500,6 +517,7 @@ exports.deleteAppointment = async (req, res, next) => {
 // @access  Private (Doctor, Admin, Superadmin)
 exports.updateAppointmentVitals = async (req, res, next) => {
   try {
+    if (!ensureAppointmentPermission(req, res)) return;
     const { bloodPressure, temperature, pulse, spo2, weight, followUpDate, notes } = req.body;
     const appointment = await Appointment.findById(req.params.id);
 
