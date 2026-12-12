@@ -6,6 +6,11 @@ const AuditLog = require('../models/AuditLog');
 const path = require('path');
 const fs = require('fs');
 
+const getLabTenantId = (user) => {
+  if (!user || user.role === 'superadmin') return null;
+  return user.role === 'admin' ? user.id : (user.hospitalAdmin || user.createdBy || null);
+};
+
 // ==================== 1. LAB DASHBOARD STATISTICS ==================== //
 
 // @desc    Get real-time lab dashboard statistics & workload metrics
@@ -285,11 +290,12 @@ exports.getLabTests = async (req, res, next) => {
       // Show all including inactive for admin / lab staff
     }
 
-    // Multi-tenant SaaS: Admin only sees tests belonging to their hospital
-    if (req.user && req.user.role === 'admin') {
+    // Multi-tenant SaaS: Scope catalog to the user's hospital tenant when available
+    const tenantId = getLabTenantId(req.user);
+    if (tenantId) {
       query.$or = [
-        { hospitalAdmin: req.user.id },
-        { createdBy: req.user.id }
+        { hospitalAdmin: tenantId },
+        { createdBy: tenantId }
       ];
     }
 
@@ -330,6 +336,10 @@ exports.getLabTestById = async (req, res, next) => {
     const test = await LabTest.findById(req.params.id);
     if (!test) {
       return res.status(404).json({ success: false, message: 'Lab test not found in catalog.' });
+    }
+    const tenantId = getLabTenantId(req.user);
+    if (tenantId && test.hospitalAdmin && test.hospitalAdmin.toString() !== tenantId.toString()) {
+      return res.status(403).json({ success: false, message: 'Access denied: Lab test belongs to another hospital.' });
     }
     res.status(200).json({ success: true, test });
   } catch (error) {
@@ -456,14 +466,19 @@ exports.updateLabTest = async (req, res, next) => {
       req.body.testCode = formattedCode;
     }
 
+    const existingTest = await LabTest.findById(req.params.id);
+    if (!existingTest) {
+      return res.status(404).json({ success: false, message: 'Lab test not found in catalog.' });
+    }
+    const tenantId = getLabTenantId(req.user);
+    if (tenantId && existingTest.hospitalAdmin && existingTest.hospitalAdmin.toString() !== tenantId.toString()) {
+      return res.status(403).json({ success: false, message: 'Access denied: Lab test belongs to another hospital.' });
+    }
+
     const test = await LabTest.findByIdAndUpdate(req.params.id, req.body, {
       new: true,
       runValidators: true
     });
-
-    if (!test) {
-      return res.status(404).json({ success: false, message: 'Lab test not found in catalog.' });
-    }
 
     await AuditLog.create({
       action: 'LAB_TEST_CATALOG_UPDATED',
@@ -492,6 +507,10 @@ exports.toggleLabTestStatus = async (req, res, next) => {
     const test = await LabTest.findById(req.params.id);
     if (!test) {
       return res.status(404).json({ success: false, message: 'Lab test not found in catalog.' });
+    }
+    const tenantId = getLabTenantId(req.user);
+    if (tenantId && test.hospitalAdmin && test.hospitalAdmin.toString() !== tenantId.toString()) {
+      return res.status(403).json({ success: false, message: 'Access denied: Lab test belongs to another hospital.' });
     }
 
     test.isActive = !test.isActive;
@@ -524,6 +543,10 @@ exports.deleteLabTest = async (req, res, next) => {
     const test = await LabTest.findById(req.params.id);
     if (!test) {
       return res.status(404).json({ success: false, message: 'Lab test not found in catalog.' });
+    }
+    const tenantId = getLabTenantId(req.user);
+    if (tenantId && test.hospitalAdmin && test.hospitalAdmin.toString() !== tenantId.toString()) {
+      return res.status(403).json({ success: false, message: 'Access denied: Lab test belongs to another hospital.' });
     }
 
     // Check if test is referenced in pending lab requests
@@ -583,6 +606,18 @@ exports.createLabRequest = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Invalid diagnostic test specified.' });
     }
 
+    const tenantId = getLabTenantId(req.user) || labTest.hospitalAdmin || labTest.createdBy || null;
+    if (
+      getLabTenantId(req.user) &&
+      labTest.hospitalAdmin &&
+      labTest.hospitalAdmin.toString() !== getLabTenantId(req.user).toString()
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied: Selected diagnostic test belongs to another hospital.'
+      });
+    }
+
     if (!labTest.isActive) {
       return res.status(400).json({
         success: false,
@@ -603,6 +638,7 @@ exports.createLabRequest = async (req, res, next) => {
       sampleType: labTest.sampleType,
       clinicalNotes: clinicalNotes ? clinicalNotes.trim() : '',
       expectedCompletionDate,
+      hospitalAdmin: tenantId,
       status: 'Requested',
       statusHistory: [
         {
@@ -667,6 +703,9 @@ exports.getLabRequests = async (req, res, next) => {
       query.doctor = req.user.id;
     } else if (req.user.role === 'admin') {
       query.hospitalAdmin = req.user.id;
+    } else if (req.user.role === 'lab') {
+      const tenantId = getLabTenantId(req.user);
+      if (tenantId) query.hospitalAdmin = tenantId;
     }
 
     // Status filter
