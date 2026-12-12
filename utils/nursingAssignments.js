@@ -37,12 +37,16 @@ exports.getNurseAssignments = async (nurseId, tenantId, dutyDate) => {
 
   return roster.map((entry) => {
     const assignedWard = normalizeWard(entry.ward);
+    const assignedDepartmentId = entry.department?._id?.toString() || entry.department?.toString() || null;
     const patients = assignedWard
       ? beds.filter((bed) => {
           const patient = bed.currentPatient;
           if (!patient || patient.status !== 'active') return false;
           const patientTenant = patient.hospitalAdmin || patient.createdBy;
           if (patientTenant && patientTenant.toString() !== tenantId.toString()) return false;
+          if (assignedDepartmentId && bed.department?._id && bed.department._id.toString() !== assignedDepartmentId) {
+            return false;
+          }
 
           return [
             bed.wardType,

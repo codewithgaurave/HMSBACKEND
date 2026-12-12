@@ -62,12 +62,12 @@ exports.getNursingNotes = async (req, res, next) => {
 
 exports.createNursingNote = async (req, res, next) => {
   try {
-    const { patientId, nurseName, shift, wardBed, vitals, careNotes, careTask, taskStatus, medicationGiven, handoverNotes } = req.body;
+    const { patientId, nurseId, nurseName, shift, wardBed, vitals, careNotes, careTask, taskStatus, medicationGiven, handoverNotes } = req.body;
     if (!patientId || !mongoose.isValidObjectId(patientId)) {
       return res.status(400).json({ success: false, message: 'A valid patient is required.' });
     }
-    if (!nurseName || typeof nurseName !== 'string' || nurseName.trim().length < 2) {
-      return res.status(400).json({ success: false, message: 'Nurse name is required.' });
+    if (req.user.role !== 'nurse' && !nurseId && (!nurseName || typeof nurseName !== 'string' || nurseName.trim().length < 2)) {
+      return res.status(400).json({ success: false, message: 'Nurse selection or nurse name is required.' });
     }
     if (!careNotes || typeof careNotes !== 'string' || careNotes.trim().length < 3 || careNotes.trim().length > 2000) {
       return res.status(400).json({ success: false, message: 'Care notes must be between 3 and 2000 characters.' });
@@ -110,10 +110,39 @@ exports.createNursingNote = async (req, res, next) => {
       }
     }
 
+    let assignedNurseId = req.user.role === 'nurse' ? req.user.id : null;
+    let resolvedNurseName = typeof nurseName === 'string' ? nurseName.trim() : '';
+
+    if (req.user.role === 'nurse') {
+      if (!resolvedNurseName) {
+        const currentNurse = await User.findById(req.user.id).select('name');
+        resolvedNurseName = currentNurse?.name || 'Nurse';
+      }
+    } else if (nurseId) {
+      if (!mongoose.isValidObjectId(nurseId)) {
+        return res.status(400).json({ success: false, message: 'Invalid nurse identifier.' });
+      }
+      const nurseRecord = await User.findOne({
+        _id: nurseId,
+        role: 'nurse',
+        status: 'active',
+        $or: [{ hospitalAdmin: tenantId }, { createdBy: tenantId }]
+      });
+      if (!nurseRecord) {
+        return res.status(403).json({ success: false, message: 'Selected nurse is outside this hospital or inactive.' });
+      }
+      assignedNurseId = nurseRecord._id;
+      resolvedNurseName = nurseRecord.name;
+    }
+
+    if (!resolvedNurseName || resolvedNurseName.length < 2) {
+      return res.status(400).json({ success: false, message: 'A valid nurse selection is required.' });
+    }
+
     const note = await NursingNote.create({
       patient: patientId,
-      nurse: req.user.role === 'nurse' ? req.user.id : null,
-      nurseName: nurseName.trim(),
+      nurse: assignedNurseId,
+      nurseName: resolvedNurseName,
       shift: shift || 'Morning',
       wardBed: typeof wardBed === 'string' ? wardBed.trim().slice(0, 100) : '',
       vitals: {
