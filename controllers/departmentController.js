@@ -213,7 +213,9 @@ exports.createDepartment = async (req, res, next) => {
           });
         }
         const maxDepartments = adminUser.quotas?.maxDepartments ?? 20;
-        const currentCount = await Department.countDocuments({});
+        const currentCount = await Department.countDocuments({
+          $or: [{ hospitalAdmin: req.user.id }, { createdBy: req.user.id }]
+        });
         if (maxDepartments > 0 && currentCount >= maxDepartments) {
           return res.status(403).json({
             success: false,
@@ -290,6 +292,14 @@ exports.updateDepartment = async (req, res, next) => {
     const department = await Department.findById(req.params.id);
     if (!department) {
       return res.status(404).json({ success: false, message: 'Department not found.' });
+    }
+    if (
+      req.user &&
+      req.user.role === 'admin' &&
+      department.hospitalAdmin?.toString() !== req.user.id &&
+      department.createdBy?.toString() !== req.user.id
+    ) {
+      return res.status(403).json({ success: false, message: 'Access denied: Department belongs to another hospital.' });
     }
 
     const {
@@ -380,6 +390,14 @@ exports.deleteDepartment = async (req, res, next) => {
     const department = await Department.findById(req.params.id);
     if (!department) {
       return res.status(404).json({ success: false, message: 'Department not found.' });
+    }
+    if (
+      req.user &&
+      req.user.role === 'admin' &&
+      department.hospitalAdmin?.toString() !== req.user.id &&
+      department.createdBy?.toString() !== req.user.id
+    ) {
+      return res.status(403).json({ success: false, message: 'Access denied: Department belongs to another hospital.' });
     }
 
     // Check if any doctors belong to this department

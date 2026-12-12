@@ -373,7 +373,9 @@ exports.createLabTest = async (req, res, next) => {
           });
         }
         const maxLabs = adminUser.quotas?.maxLabs ?? 50;
-        const currentCount = await LabTest.countDocuments({});
+        const currentCount = await LabTest.countDocuments({
+          $or: [{ hospitalAdmin: req.user.id }, { createdBy: req.user.id }]
+        });
         if (maxLabs > 0 && currentCount >= maxLabs) {
           return res.status(403).json({
             success: false,
