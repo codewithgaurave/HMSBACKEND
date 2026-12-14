@@ -19,10 +19,21 @@ const invoiceSchema = new mongoose.Schema(
     patient: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     category: {
       type: String,
-      enum: ['OPD', 'IPD', 'Lab', 'Radiology', 'OT', 'Other'],
+      enum: ['OPD', 'IPD', 'Lab', 'Radiology', 'OT', 'Consolidated', 'Other'],
       default: 'OPD'
     },
     description: { type: String, required: true, trim: true },
+    billedItems: {
+      type: [
+        {
+          kind: { type: String, enum: ['OPD', 'IPD', 'Lab', 'Radiology', 'OT', 'Other'], default: 'Other' },
+          sourceId: { type: mongoose.Schema.Types.ObjectId, default: null },
+          label: { type: String, trim: true, default: '' },
+          amount: { type: Number, default: 0 }
+        }
+      ],
+      default: []
+    },
     amount: { type: Number, required: true, min: 0, set: (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100 },
     paidAmount: { type: Number, default: 0, min: 0, set: (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100 },
     refundedAmount: { type: Number, default: 0, min: 0, set: (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100 },

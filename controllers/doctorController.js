@@ -89,11 +89,12 @@ exports.getAllDoctors = async (req, res, next) => {
       } else if (req.user.role === 'admin' && status && status !== 'All' && status !== 'all') {
         if (dp.user.status !== status) return false;
       }
-      if (req.user && req.user.role === 'admin') {
-        const adminIdStr = req.user.id.toString();
+      if (req.user && (req.user.role === 'admin' || req.user.role === 'staff')) {
+        const tenantId = req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy);
+        const adminIdStr = tenantId ? tenantId.toString() : '';
         const hospStr = dp.user.hospitalAdmin ? dp.user.hospitalAdmin.toString() : '';
         const createdStr = dp.user.createdBy ? dp.user.createdBy.toString() : '';
-        return hospStr === adminIdStr || createdStr === adminIdStr;
+        return adminIdStr && (hospStr === adminIdStr || createdStr === adminIdStr);
       }
       return true;
     });

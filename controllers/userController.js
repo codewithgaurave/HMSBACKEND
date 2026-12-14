@@ -1,9 +1,32 @@
 const fs = require('fs');
 const path = require('path');
+const mongoose = require('mongoose');
 const User = require('../models/User');
 const DoctorProfile = require('../models/DoctorProfile');
 const PatientProfile = require('../models/PatientProfile');
+const LabTest = require('../models/LabTest');
 const AuditLog = require('../models/AuditLog');
+
+const resolveLabScopeForTenant = async ({ categories, testIds, tenantId }) => {
+  const cleanCategories = Array.isArray(categories)
+    ? [...new Set(categories.map((c) => String(c).trim()).filter(Boolean))]
+    : [];
+
+  let cleanTestIds = [];
+  if (Array.isArray(testIds) && testIds.length > 0) {
+    const validIds = [...new Set(testIds.map((id) => String(id).trim()).filter((id) => mongoose.isValidObjectId(id)))];
+    if (validIds.length > 0) {
+      const testQuery = { _id: { $in: validIds } };
+      if (tenantId) {
+        testQuery.$or = [{ hospitalAdmin: tenantId }, { createdBy: tenantId }];
+      }
+      const matchedTests = await LabTest.find(testQuery).select('_id').lean();
+      cleanTestIds = matchedTests.map((t) => t._id);
+    }
+  }
+
+  return { cleanCategories, cleanTestIds };
+};
 
 // @desc    Get all users with search, role filter & pagination
 // @route   GET /api/users
@@ -33,14 +56,15 @@ exports.getUsers = async (req, res, next) => {
         query.role = 'admin';
       }
     } else {
-      // Regular admin shouldn't see superadmin or ANY admin accounts in User Management
-      // MULTI-TENANT SAAS: Admin only sees non-admin users belonging strictly to their own hospital administration
+      // Regular admin / staff shouldn't see superadmin or ANY admin accounts in User Management
+      // MULTI-TENANT SAAS: Scoped strictly to their own hospital administration
+      const tenantId = req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy);
       query.role = { $nin: ['superadmin', 'admin'] };
       query.$and = [
         {
           $or: [
-            { hospitalAdmin: req.user.id },
-            { createdBy: req.user.id }
+            { hospitalAdmin: tenantId },
+            { createdBy: tenantId }
           ]
         }
       ];
@@ -74,6 +98,7 @@ exports.getUsers = async (req, res, next) => {
     const totalUsers = await User.countDocuments(query);
     const users = await User.find(query)
       .select('-password')
+      .populate('assignedLabTests', 'testName testCode category')
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(Number(limit));
@@ -100,7 +125,9 @@ exports.getUserById = async (req, res, next) => {
       return res.status(403).json({ success: false, message: 'Unauthorized access to user profile.' });
     }
 
-    const user = await User.findById(req.params.id).select('-password');
+    const user = await User.findById(req.params.id)
+      .select('-password')
+      .populate('assignedLabTests', 'testName testCode category');
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }
@@ -146,7 +173,9 @@ exports.createUser = async (req, res, next) => {
       emergencyContact,
       emergencyName,
       emergencyPhone,
-      emergencyRel
+      emergencyRel,
+      assignedLabCategories,
+      assignedLabTests
     } = req.body;
 
     if (!name || !email || !password || !role) {
@@ -169,6 +198,22 @@ exports.createUser = async (req, res, next) => {
       return res.status(403).json({
         success: false,
         message: 'Admin cannot create a Superadmin account.'
+      });
+    }
+
+    // Counter/Reception staff can only register patient accounts inside their hospital
+    if (req.user.role === 'staff' && role !== 'patient') {
+      return res.status(403).json({
+        success: false,
+        message: 'Hospital staff can only register patient accounts.'
+      });
+    }
+
+    const staffTenantId = req.user.role === 'staff' ? (req.user.hospitalAdmin || req.user.createdBy || null) : null;
+    if (req.user.role === 'staff' && !staffTenantId) {
+      return res.status(403).json({
+        success: false,
+        message: 'Hospital tenant could not be determined for this staff account.'
       });
     }
 
@@ -288,6 +333,16 @@ exports.createUser = async (req, res, next) => {
       canManageDrivers: req.body.permissions.canManageDrivers !== false
     } : undefined;
 
+    let labScopeData = { cleanCategories: [], cleanTestIds: [] };
+    if (role === 'lab') {
+      const scopeTenant = req.user.role === 'admin' ? req.user.id : (req.body.hospitalAdmin || null);
+      labScopeData = await resolveLabScopeForTenant({
+        categories: assignedLabCategories,
+        testIds: assignedLabTests,
+        tenantId: scopeTenant
+      });
+    }
+
     const user = await User.create({
       name,
       email: email.toLowerCase(),
@@ -296,9 +351,11 @@ exports.createUser = async (req, res, next) => {
       phone: phone ? String(phone).trim() : '',
       status: 'active',
       createdBy: req.user.id,
-      hospitalAdmin: req.user.role === 'admin' ? req.user.id : (req.body.hospitalAdmin || null),
+      hospitalAdmin: req.user.role === 'admin' ? req.user.id : (req.user.role === 'staff' ? staffTenantId : (req.body.hospitalAdmin || null)),
       quotas: adminQuotas,
-      permissions: adminPermissions
+      permissions: adminPermissions,
+      assignedLabCategories: role === 'lab' ? labScopeData.cleanCategories : [],
+      assignedLabTests: role === 'lab' ? labScopeData.cleanTestIds : []
     });
 
     // Automatically create profile corresponding to role
@@ -440,6 +497,21 @@ exports.updateUser = async (req, res, next) => {
       }
     }
     if (role) user.role = role;
+
+    // Update specialized lab assignments when managing a Lab Specialist
+    if (user.role === 'lab' && (req.body.assignedLabCategories !== undefined || req.body.assignedLabTests !== undefined)) {
+      const scopeTenant = req.user.role === 'admin' ? req.user.id : (user.hospitalAdmin || user.createdBy || null);
+      const labScopeData = await resolveLabScopeForTenant({
+        categories: req.body.assignedLabCategories ?? user.assignedLabCategories,
+        testIds: req.body.assignedLabTests ?? user.assignedLabTests,
+        tenantId: scopeTenant
+      });
+      user.assignedLabCategories = labScopeData.cleanCategories;
+      user.assignedLabTests = labScopeData.cleanTestIds;
+    } else if (role && user.role !== 'lab') {
+      user.assignedLabCategories = [];
+      user.assignedLabTests = [];
+    }
 
     // SuperAdmin can update Quotas and Permissions for Admin
     if (req.user.role === 'superadmin' && user.role === 'admin') {

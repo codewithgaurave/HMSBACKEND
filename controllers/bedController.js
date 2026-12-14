@@ -5,6 +5,118 @@ const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
 const mongoose = require('mongoose');
 const MedicalRecord = require('../models/MedicalRecord');
+const HospitalCertificate = require('../models/HospitalCertificate');
+const LabRequest = require('../models/LabRequest');
+const RadiologyOrder = require('../models/RadiologyOrder');
+const Prescription = require('../models/Prescription');
+const NursingNote = require('../models/NursingNote');
+const PatientProfile = require('../models/PatientProfile');
+
+const generateDischargeCertNumber = () => {
+  const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const randPart = Math.floor(1000 + Math.random() * 9000);
+  return `CERT-DSC-${datePart}-${randPart}`;
+};
+
+const authorizeBedDischargeAccess = (bed, user) => {
+  if (user.role === 'admin' && bed.hospitalAdmin?.toString() !== user.id) {
+    return 'Bed belongs to another hospital.';
+  }
+  if (user.role === 'staff') {
+    const tenantId = user.hospitalAdmin || user.createdBy;
+    if (!tenantId || bed.hospitalAdmin?.toString() !== tenantId.toString()) {
+      return 'Bed belongs to another hospital.';
+    }
+  }
+  if (user.role === 'doctor') {
+    const tenantId = user.hospitalAdmin || user.createdBy;
+    if (tenantId && bed.hospitalAdmin?.toString() !== tenantId.toString()) {
+      return 'Bed belongs to another hospital.';
+    }
+    if (bed.attendingDoctor?.toString() !== user.id) {
+      return 'You can only discharge patients assigned to you.';
+    }
+  }
+  return null;
+};
+
+const collectPatientIpdContext = async (bed) => {
+  const patientId = bed.currentPatient?._id || bed.currentPatient;
+  if (!patientId) {
+    return {
+      admissionDiagnosis: bed.admissionReason || '',
+      investigationsSummary: '',
+      medicationsSummary: '',
+      treatmentGiven: '',
+      counts: { labCount: 0, radiologyCount: 0, prescriptionCount: 0, nursingCount: 0 },
+      patientAge: '',
+      patientGender: '',
+      patientAddress: ''
+    };
+  }
+
+  const staySince = bed.admissionDate || bed.checkInTime || null;
+  const stayFilter = staySince ? { createdAt: { $gte: new Date(new Date(staySince).getTime() - 24 * 60 * 60 * 1000) } } : {};
+
+  const [profile, labRequests, radiologyOrders, prescriptions, nursingNotes] = await Promise.all([
+    PatientProfile.findOne({ user: patientId }).lean(),
+    LabRequest.find({ patient: patientId, ...stayFilter }).populate('labTest', 'testName category').sort({ createdAt: -1 }).limit(25).lean(),
+    RadiologyOrder.find({ patient: patientId, ...stayFilter }).sort({ createdAt: -1 }).limit(25).lean(),
+    Prescription.find({ patient: patientId, ...stayFilter }).sort({ createdAt: -1 }).limit(15).lean(),
+    NursingNote.find({ patient: patientId, ...stayFilter }).sort({ createdAt: -1 }).limit(25).lean()
+  ]);
+
+  let patientAge = '';
+  if (profile?.dateOfBirth) {
+    const years = Math.floor((Date.now() - new Date(profile.dateOfBirth).getTime()) / (365.25 * 24 * 60 * 60 * 1000));
+    if (years >= 0 && years < 140) patientAge = `${years} yrs`;
+  }
+
+  const labLines = labRequests.map((lr) => {
+    const name = lr.labTest?.testName || 'Lab Test';
+    return `• Lab: ${name} (${lr.status})`;
+  });
+  const radLines = radiologyOrders.map((ro) => {
+    const imp = ro.impression ? ` — Impression: ${ro.impression}` : '';
+    return `• ${ro.modality}: ${ro.bodyPart} (${ro.status})${imp}`;
+  });
+
+  const medLines = [];
+  prescriptions.forEach((rx) => {
+    (rx.medications || []).forEach((m) => {
+      medLines.push(`• ${m.medicineName} ${m.dosage} — ${m.frequency} (${m.duration})${m.instructions ? ` [${m.instructions}]` : ''}`);
+    });
+  });
+  nursingNotes.forEach((nn) => {
+    if (nn.medicationGiven?.trim()) {
+      medLines.push(`• Nursing Log (${nn.shift}): ${nn.medicationGiven.trim()}`);
+    }
+  });
+
+  const careLines = nursingNotes
+    .filter((nn) => nn.careNotes?.trim())
+    .slice(0, 8)
+    .map((nn) => `• ${nn.shift} Shift: ${nn.careNotes.trim()}`);
+
+  const latestDiagnosis = prescriptions[0]?.diagnosis || bed.admissionReason || '';
+
+  return {
+    admissionDiagnosis: bed.admissionReason || '',
+    finalDiagnosis: latestDiagnosis,
+    investigationsSummary: [...labLines, ...radLines].join('\n'),
+    medicationsSummary: medLines.join('\n'),
+    treatmentGiven: careLines.join('\n'),
+    counts: {
+      labCount: labRequests.length,
+      radiologyCount: radiologyOrders.length,
+      prescriptionCount: prescriptions.length,
+      nursingCount: nursingNotes.length
+    },
+    patientAge,
+    patientGender: profile?.gender && profile.gender !== 'Not Specified' ? profile.gender : '',
+    patientAddress: profile?.address || ''
+  };
+};
 
 // @desc    Get all beds with department, status, wardType filters & pagination
 // @route   GET /api/beds
@@ -15,12 +127,15 @@ exports.getBeds = async (req, res, next) => {
 
     const query = {};
 
-    // Multi-tenant SaaS: Admin only sees beds of their hospital
-    if (req.user && req.user.role === 'admin') {
-      query.$or = [
-        { hospitalAdmin: req.user.id },
-        { createdBy: req.user.id }
-      ];
+    // Multi-tenant SaaS: Admin & Staff see beds of their hospital
+    if (req.user && (req.user.role === 'admin' || req.user.role === 'staff')) {
+      const tenantId = req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy);
+      if (tenantId) {
+        query.$or = [
+          { hospitalAdmin: tenantId },
+          { createdBy: tenantId }
+        ];
+      }
     } else if (req.user && req.user.role === 'doctor') {
       const tenantId = req.user.hospitalAdmin || req.user.createdBy;
       if (tenantId) {
@@ -69,12 +184,15 @@ exports.getBeds = async (req, res, next) => {
       .limit(Number(limit));
 
     // Calculate aggregated overview stats for current tenant
+    const tenantStaffId = req.user?.role === 'staff' ? (req.user.hospitalAdmin || req.user.createdBy) : null;
     const baseTenantQuery =
       req.user && req.user.role === 'admin'
         ? { $or: [{ hospitalAdmin: req.user.id }, { createdBy: req.user.id }] }
-        : req.user && req.user.role === 'doctor' && (req.user.hospitalAdmin || req.user.createdBy)
-          ? { $or: [{ hospitalAdmin: req.user.hospitalAdmin || req.user.createdBy }, { createdBy: req.user.hospitalAdmin || req.user.createdBy }] }
-          : {};
+        : tenantStaffId
+          ? { $or: [{ hospitalAdmin: tenantStaffId }, { createdBy: tenantStaffId }] }
+          : req.user && req.user.role === 'doctor' && (req.user.hospitalAdmin || req.user.createdBy)
+            ? { $or: [{ hospitalAdmin: req.user.hospitalAdmin || req.user.createdBy }, { createdBy: req.user.hospitalAdmin || req.user.createdBy }] }
+            : {};
     const totalCount = await Bed.countDocuments(baseTenantQuery);
     const availableCount = await Bed.countDocuments({ ...baseTenantQuery, status: 'available' });
     const occupiedCount = await Bed.countDocuments({ ...baseTenantQuery, status: 'occupied' });
@@ -105,9 +223,12 @@ exports.getDepartmentBedSummary = async (req, res, next) => {
   try {
     const deptQuery = { status: 'active' };
     const bedScope = {};
-    if (req.user && req.user.role === 'admin') {
-      deptQuery.$or = [{ hospitalAdmin: req.user.id }, { createdBy: req.user.id }];
-      bedScope.$or = [{ hospitalAdmin: req.user.id }, { createdBy: req.user.id }];
+    if (req.user && (req.user.role === 'admin' || req.user.role === 'staff')) {
+      const tenantId = req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy);
+      if (tenantId) {
+        deptQuery.$or = [{ hospitalAdmin: tenantId }, { createdBy: tenantId }];
+        bedScope.$or = [{ hospitalAdmin: tenantId }, { createdBy: tenantId }];
+      }
     } else if (req.user && req.user.role === 'doctor') {
       const tenantId = req.user.hospitalAdmin || req.user.createdBy;
       if (tenantId) {
@@ -179,10 +300,12 @@ exports.getNextBedNumber = async (req, res, next) => {
     if (!dept) {
       return res.status(404).json({ success: false, message: 'Department not found.' });
     }
+    const tenantId = req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy);
     if (
-      req.user.role === 'admin' &&
-      dept.hospitalAdmin?.toString() !== req.user.id &&
-      dept.createdBy?.toString() !== req.user.id
+      ['admin', 'staff'].includes(req.user.role) &&
+      (!tenantId ||
+        (dept.hospitalAdmin?.toString() !== tenantId.toString() &&
+          dept.createdBy?.toString() !== tenantId.toString()))
     ) {
       return res.status(403).json({ success: false, message: 'Department belongs to another hospital.' });
     }
@@ -240,9 +363,16 @@ exports.createBed = async (req, res, next) => {
       });
     }
 
-    // SuperAdmin Quotas & Permissions Check for Admin
-    if (req.user && req.user.role === 'admin') {
-      const adminUser = await User.findById(req.user.id);
+    const tenantId = req.user
+      ? (req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy))
+      : null;
+
+    // SuperAdmin Quotas & Permissions Check for Hospital Tenant (Admin / Staff)
+    if (req.user && ['admin', 'staff'].includes(req.user.role)) {
+      if (!tenantId) {
+        return res.status(403).json({ success: false, message: 'Hospital tenant is not assigned for this user.' });
+      }
+      const adminUser = await User.findById(tenantId);
       if (adminUser) {
         if (adminUser.permissions?.canManageBeds === false) {
           return res.status(403).json({
@@ -252,7 +382,7 @@ exports.createBed = async (req, res, next) => {
         }
         const maxBeds = adminUser.quotas?.maxBeds ?? 100;
         const currentCount = await Bed.countDocuments({
-          $or: [{ hospitalAdmin: req.user.id }, { createdBy: req.user.id }]
+          $or: [{ hospitalAdmin: tenantId }, { createdBy: tenantId }]
         });
         if (maxBeds > 0 && currentCount >= maxBeds) {
           return res.status(403).json({
@@ -276,9 +406,10 @@ exports.createBed = async (req, res, next) => {
       });
     }
     if (
-      req.user.role === 'admin' &&
-      deptExists.hospitalAdmin?.toString() !== req.user.id &&
-      deptExists.createdBy?.toString() !== req.user.id
+      req.user &&
+      ['admin', 'staff'].includes(req.user.role) &&
+      deptExists.hospitalAdmin?.toString() !== tenantId.toString() &&
+      deptExists.createdBy?.toString() !== tenantId.toString()
     ) {
       return res.status(403).json({ success: false, message: 'Department belongs to another hospital.' });
     }
@@ -324,7 +455,7 @@ exports.createBed = async (req, res, next) => {
       dailyCharge: dailyCharge !== undefined ? Number(dailyCharge) : 1000,
       status: status || 'available',
       notes: notes ? notes.trim() : '',
-      hospitalAdmin: req.user ? req.user.id : null,
+      hospitalAdmin: tenantId || (req.user ? req.user.id : null),
       createdBy: req.user ? req.user.id : null
     });
 
@@ -375,20 +506,11 @@ exports.updateBed = async (req, res, next) => {
     if (!bed) {
       return res.status(404).json({ success: false, message: 'Bed not found.' });
     }
-    if (req.user.role === 'admin' && bed.hospitalAdmin?.toString() !== req.user.id) {
-      return res.status(403).json({ success: false, message: 'Bed belongs to another hospital.' });
-    }
-    if (req.user.role === 'doctor') {
-      const tenantId = req.user.hospitalAdmin || req.user.createdBy;
-      if (
-        tenantId &&
-        bed.hospitalAdmin?.toString() !== tenantId.toString()
-      ) {
+    if (['admin', 'staff', 'doctor'].includes(req.user.role)) {
+      const tenantId = req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy);
+      if (!tenantId || bed.hospitalAdmin?.toString() !== tenantId.toString()) {
         return res.status(403).json({ success: false, message: 'Bed belongs to another hospital.' });
       }
-    }
-    if (req.user.role === 'admin' && bed.hospitalAdmin?.toString() !== req.user.id) {
-      return res.status(403).json({ success: false, message: 'Bed belongs to another hospital.' });
     }
 
     if (department && department !== bed.department.toString()) {
@@ -452,7 +574,7 @@ exports.updateBedStatus = async (req, res, next) => {
     if (req.user.role === 'admin' && bed.hospitalAdmin?.toString() !== req.user.id) {
       return res.status(403).json({ success: false, message: 'Bed belongs to another hospital.' });
     }
-    if (req.user.role === 'doctor') {
+    if (req.user.role === 'doctor' || req.user.role === 'staff') {
       const tenantId = req.user.hospitalAdmin || req.user.createdBy;
       if (tenantId && bed.hospitalAdmin?.toString() !== tenantId.toString()) {
         return res.status(403).json({ success: false, message: 'Bed belongs to another hospital.' });
@@ -499,7 +621,7 @@ exports.checkInPatient = async (req, res, next) => {
     if (req.user.role === 'admin' && bed.hospitalAdmin?.toString() !== req.user.id) {
       return res.status(403).json({ success: false, message: 'Bed belongs to another hospital.' });
     }
-    if (req.user.role === 'doctor') {
+    if (req.user.role === 'doctor' || req.user.role === 'staff') {
       const tenantId = req.user.hospitalAdmin || req.user.createdBy;
       if (tenantId && bed.hospitalAdmin?.toString() !== tenantId.toString()) {
         return res.status(403).json({ success: false, message: 'Bed belongs to another hospital.' });
@@ -653,6 +775,12 @@ exports.transferPatient = async (req, res, next) => {
     if (req.user.role === 'admin' && sourceBed.hospitalAdmin?.toString() !== req.user.id) {
       return res.status(403).json({ success: false, message: 'Source bed belongs to another hospital.' });
     }
+    if (req.user.role === 'staff') {
+      const tenantId = req.user.hospitalAdmin || req.user.createdBy;
+      if (!tenantId || sourceBed.hospitalAdmin?.toString() !== tenantId.toString()) {
+        return res.status(403).json({ success: false, message: 'Source bed belongs to another hospital.' });
+      }
+    }
     if (req.user.role === 'doctor') {
       const tenantId = req.user.hospitalAdmin || req.user.createdBy;
       if (tenantId && sourceBed.hospitalAdmin?.toString() !== tenantId.toString()) {
@@ -790,12 +918,51 @@ exports.transferPatient = async (req, res, next) => {
   }
 };
 
+// @desc    Get auto-collected IPD stay context (Jaanch & Dawai) before discharge
+// @route   GET /api/beds/:id/discharge-context
+// @access  Private (Admin, Doctor)
+exports.getDischargeContext = async (req, res, next) => {
+  try {
+    const bed = await Bed.findById(req.params.id)
+      .populate('department', 'name code')
+      .populate('currentPatient', 'name email phone')
+      .populate('attendingDoctor', 'name email');
+
+    if (!bed) {
+      return res.status(404).json({ success: false, message: 'Bed not found.' });
+    }
+    const accessErr = authorizeBedDischargeAccess(bed, req.user);
+    if (accessErr) {
+      return res.status(403).json({ success: false, message: accessErr });
+    }
+    if (bed.status !== 'occupied') {
+      return res.status(400).json({ success: false, message: 'Bed is not occupied.' });
+    }
+
+    const context = await collectPatientIpdContext(bed);
+    res.status(200).json({ success: true, context });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // @desc    Check-out/Discharge patient from a bed
 // @route   POST /api/beds/:id/check-out
 // @access  Private (Admin, Doctor)
 exports.checkOutPatient = async (req, res, next) => {
   try {
-    const { dischargeNotes, actualCheckOutTime } = req.body;
+    const {
+      dischargeNotes,
+      actualCheckOutTime,
+      finalDiagnosis,
+      treatmentGiven,
+      investigationsSummary,
+      medicationsSummary,
+      followUpInstructions,
+      conditionAtDischarge,
+      generateDischargeLetter = true
+    } = req.body;
+
     if (!dischargeNotes || typeof dischargeNotes !== 'string' || dischargeNotes.trim().length < 3) {
       return res.status(400).json({ success: false, message: 'Discharge summary / notes are required.' });
     }
@@ -804,17 +971,9 @@ exports.checkOutPatient = async (req, res, next) => {
     if (!bed) {
       return res.status(404).json({ success: false, message: 'Bed not found.' });
     }
-    if (req.user.role === 'admin' && bed.hospitalAdmin?.toString() !== req.user.id) {
-      return res.status(403).json({ success: false, message: 'Bed belongs to another hospital.' });
-    }
-    if (req.user.role === 'doctor') {
-      const tenantId = req.user.hospitalAdmin || req.user.createdBy;
-      if (tenantId && bed.hospitalAdmin?.toString() !== tenantId.toString()) {
-        return res.status(403).json({ success: false, message: 'Bed belongs to another hospital.' });
-      }
-      if (bed.attendingDoctor?.toString() !== req.user.id) {
-        return res.status(403).json({ success: false, message: 'You can only discharge patients assigned to you.' });
-      }
+    const accessErr = authorizeBedDischargeAccess(bed, req.user);
+    if (accessErr) {
+      return res.status(403).json({ success: false, message: accessErr });
     }
 
     if (bed.status !== 'occupied') {
@@ -829,7 +988,16 @@ exports.checkOutPatient = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Discharge time cannot be before admission time.' });
     }
 
+    const tenantId = bed.hospitalAdmin || (req.user.role === 'admin' ? req.user.id : req.user.hospitalAdmin || null);
+    const patientProfile = bed.currentPatient ? await PatientProfile.findOne({ user: bed.currentPatient }).lean() : null;
+    let patientAge = '';
+    if (patientProfile?.dateOfBirth) {
+      const years = Math.floor((Date.now() - new Date(patientProfile.dateOfBirth).getTime()) / (365.25 * 24 * 60 * 60 * 1000));
+      if (years >= 0 && years < 140) patientAge = `${years} yrs`;
+    }
+
     // Update active history record
+    let billingSummary = null;
     if (bed.currentAllocationId) {
       const history = await BedAllocationHistory.findById(bed.currentAllocationId);
       if (history) {
@@ -842,6 +1010,7 @@ exports.checkOutPatient = async (req, res, next) => {
         const days = Math.max(1, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
         history.totalBilledDays = days;
         history.totalCharge = days * (history.dailyCharge || 0);
+        billingSummary = { billedDays: days, totalCharge: history.totalCharge };
 
         await history.save();
       }
@@ -851,14 +1020,47 @@ exports.checkOutPatient = async (req, res, next) => {
       await MedicalRecord.create({
         patient: bed.currentPatient,
         doctor: bed.attendingDoctor || req.user.id,
-        hospitalAdmin: bed.hospitalAdmin || (req.user.role === 'admin' ? req.user.id : req.user.hospitalAdmin || null),
+        hospitalAdmin: tenantId,
         recordType: 'Discharge Summary',
         title: `IPD Discharge Summary - Bed ${bed.bedNumber}`,
         description: dischargeNotes ? dischargeNotes.trim() : `Patient discharged from bed ${bed.bedNumber}.`,
-        diagnosis: bed.admissionReason || '',
-        treatmentPlan: 'Discharge instructions and follow-up to be reviewed.',
+        diagnosis: (finalDiagnosis || bed.admissionReason || '').trim(),
+        treatmentPlan: (followUpInstructions || medicationsSummary || 'Discharge instructions and follow-up to be reviewed.').trim(),
         doctorNotes: dischargeNotes ? dischargeNotes.trim() : '',
         recordedDate: checkOutDate
+      });
+    }
+
+    let dischargeCertificate = null;
+    if (generateDischargeLetter !== false && tenantId) {
+      dischargeCertificate = await HospitalCertificate.create({
+        certificateNumber: generateDischargeCertNumber(),
+        certificateType: 'Discharge Letter',
+        hospitalAdmin: tenantId,
+        patient: bed.currentPatient || null,
+        patientName: bed.patientName || 'Inpatient',
+        patientAge,
+        patientGender: patientProfile?.gender && patientProfile.gender !== 'Not Specified' ? patientProfile.gender : '',
+        patientPhone: bed.patientPhone || '',
+        patientAddress: patientProfile?.address || '',
+        doctor: bed.attendingDoctor || null,
+        doctorName: bed.doctorName || req.user.name || 'Attending Medical Officer',
+        issuedBy: req.user.id,
+        issuedDate: checkOutDate,
+        status: 'Issued',
+        remarks: dischargeNotes.trim(),
+        dischargeDetails: {
+          admissionDate: bed.admissionDate || bed.checkInTime || checkOutDate,
+          dischargeDate: checkOutDate,
+          wardAndBed: `${bed.wardType || 'Ward'} / ${bed.bedNumber}`,
+          admissionDiagnosis: bed.admissionReason || '',
+          finalDiagnosis: (finalDiagnosis || bed.admissionReason || 'Completed Inpatient Treatment').trim(),
+          treatmentGiven: (treatmentGiven || dischargeNotes).trim(),
+          investigationsSummary: (investigationsSummary || '').trim(),
+          medicationsSummary: (medicationsSummary || '').trim(),
+          followUpInstructions: (followUpInstructions || dischargeNotes).trim(),
+          conditionAtDischarge: (conditionAtDischarge || 'Stable').trim()
+        }
       });
     }
 
@@ -889,14 +1091,17 @@ exports.checkOutPatient = async (req, res, next) => {
       details: {
         bedNumber: bed.bedNumber,
         patientName,
-        checkOutTime: checkOutDate
+        checkOutTime: checkOutDate,
+        dischargeCertificateNumber: dischargeCertificate?.certificateNumber || null
       }
     });
 
     res.status(200).json({
       success: true,
       message: `Patient ${patientName} discharged from Bed ${bed.bedNumber} successfully.`,
-      bed
+      bed,
+      billing: billingSummary,
+      dischargeCertificate
     });
   } catch (error) {
     next(error);
@@ -915,7 +1120,7 @@ exports.getBedHistory = async (req, res, next) => {
     if (req.user.role === 'admin' && bed.hospitalAdmin?.toString() !== req.user.id) {
       return res.status(403).json({ success: false, message: 'Bed belongs to another hospital.' });
     }
-    if (req.user.role === 'doctor') {
+    if (req.user.role === 'doctor' || req.user.role === 'staff') {
       const tenantId = req.user.hospitalAdmin || req.user.createdBy;
       if (tenantId && bed.hospitalAdmin?.toString() !== tenantId.toString()) {
         return res.status(403).json({ success: false, message: 'Bed belongs to another hospital.' });
@@ -943,8 +1148,9 @@ exports.getBedHistory = async (req, res, next) => {
 exports.getActiveAdmissions = async (req, res, next) => {
   try {
     const query = { status: 'active' };
-    if (req.user && req.user.role === 'admin') {
-      query.hospitalAdmin = req.user.id;
+    if (req.user && (req.user.role === 'admin' || req.user.role === 'staff')) {
+      const tenantId = req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy);
+      if (tenantId) query.hospitalAdmin = tenantId;
     } else if (req.user && req.user.role === 'doctor') {
       query.attendingDoctor = req.user.id;
     }

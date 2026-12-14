@@ -29,7 +29,7 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ['superadmin', 'admin', 'doctor', 'patient', 'lab', 'nurse', 'driver'],
+      enum: ['superadmin', 'admin', 'doctor', 'patient', 'lab', 'nurse', 'driver', 'staff'],
       default: 'patient'
     },
     phone: {
@@ -104,6 +104,19 @@ const userSchema = new mongoose.Schema(
       canManageSettings: { type: Boolean, default: true },
       canManageDrivers: { type: Boolean, default: true }
     },
+    // Specialized laboratory capabilities (for role === 'lab')
+    assignedLabCategories: [
+      {
+        type: String,
+        trim: true
+      }
+    ],
+    assignedLabTests: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'LabTest'
+      }
+    ],
     lastLogin: {
       type: Date
     }

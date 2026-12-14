@@ -81,12 +81,15 @@ exports.getDepartments = async (req, res, next) => {
 
     const query = {};
 
-    // Multi-tenant SaaS: Admin only sees departments belonging to their hospital
-    if (req.user && req.user.role === 'admin') {
-      query.$or = [
-        { hospitalAdmin: req.user.id },
-        { createdBy: req.user.id }
-      ];
+    // Multi-tenant SaaS: Admin & Staff only see departments belonging to their hospital
+    if (req.user && (req.user.role === 'admin' || req.user.role === 'staff')) {
+      const tenantId = req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy);
+      if (tenantId) {
+        query.$or = [
+          { hospitalAdmin: tenantId },
+          { createdBy: tenantId }
+        ];
+      }
     }
 
     if (search) {

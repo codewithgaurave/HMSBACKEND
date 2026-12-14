@@ -74,6 +74,42 @@ const uploadAvatar = multer({
   fileFilter: avatarFileFilter
 });
 
+// Patient Document Storage (external reports, referral letters, consent forms, etc.)
+const patientDocUploadDir = path.join(__dirname, '../uploads/patient-documents');
+if (!fs.existsSync(patientDocUploadDir)) {
+  fs.mkdirSync(patientDocUploadDir, { recursive: true });
+}
+
+const patientDocStorage = multer.diskStorage({
+  destination: function (req, file, cb) {
+    cb(null, patientDocUploadDir);
+  },
+  filename: function (req, file, cb) {
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
+    const ext = path.extname(file.originalname);
+    cb(null, `patient-doc-${uniqueSuffix}${ext}`);
+  }
+});
+
+const patientDocFileFilter = (req, file, cb) => {
+  const allowedTypes = /jpeg|jpg|png|webp|pdf/;
+  const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
+  const mimetype = allowedTypes.test(file.mimetype);
+
+  if (extname && mimetype) {
+    return cb(null, true);
+  } else {
+    cb(new Error('Only .png, .jpg, .jpeg, .webp, and .pdf documents are allowed.'));
+  }
+};
+
+const uploadPatientDoc = multer({
+  storage: patientDocStorage,
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB max
+  fileFilter: patientDocFileFilter
+});
+
 module.exports = upload;
 module.exports.uploadAvatar = uploadAvatar;
+module.exports.uploadPatientDoc = uploadPatientDoc;
 

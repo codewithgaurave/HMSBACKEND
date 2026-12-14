@@ -1,6 +1,57 @@
 const Prescription = require('../models/Prescription');
 const Appointment = require('../models/Appointment');
 const AuditLog = require('../models/AuditLog');
+const PatientProfile = require('../models/PatientProfile');
+const DoctorProfile = require('../models/DoctorProfile');
+
+const computeAgeYears = (dob) => {
+  if (!dob) return null;
+  const years = Math.floor((Date.now() - new Date(dob).getTime()) / (365.25 * 24 * 60 * 60 * 1000));
+  return years >= 0 && years < 140 ? years : null;
+};
+
+const enrichPrescriptions = async (items) => {
+  if (!items || items.length === 0) return items;
+
+  const patientIds = [...new Set(items.map((p) => p.patient?._id?.toString()).filter(Boolean))];
+  const doctorIds = [...new Set(items.map((p) => p.doctor?._id?.toString()).filter(Boolean))];
+
+  const [patientProfiles, doctorProfiles] = await Promise.all([
+    patientIds.length ? PatientProfile.find({ user: { $in: patientIds } }).lean() : [],
+    doctorIds.length ? DoctorProfile.find({ user: { $in: doctorIds } }).lean() : []
+  ]);
+
+  const patientMap = Object.fromEntries(patientProfiles.map((prof) => [prof.user.toString(), prof]));
+  const doctorMap = Object.fromEntries(doctorProfiles.map((prof) => [prof.user.toString(), prof]));
+
+  return items.map((item) => {
+    const obj = typeof item.toObject === 'function' ? item.toObject() : { ...item };
+    const pId = obj.patient?._id?.toString();
+    const dId = obj.doctor?._id?.toString();
+
+    if (obj.patient && pId && patientMap[pId]) {
+      const pProf = patientMap[pId];
+      const age = computeAgeYears(pProf.dateOfBirth);
+      obj.patient = {
+        ...obj.patient,
+        age: age !== null ? age : obj.patient.age || null,
+        gender: pProf.gender && pProf.gender !== 'Not Specified' ? pProf.gender : obj.patient.gender || null,
+        bloodGroup: pProf.bloodGroup && pProf.bloodGroup !== 'Unknown' ? pProf.bloodGroup : obj.patient.bloodGroup || null
+      };
+    }
+
+    if (obj.doctor && dId && doctorMap[dId]) {
+      const dProf = doctorMap[dId];
+      obj.doctor = {
+        ...obj.doctor,
+        specialization: dProf.specialization || obj.doctor.specialization || '',
+        qualifications: dProf.qualifications || obj.doctor.qualifications || ''
+      };
+    }
+
+    return obj;
+  });
+};
 
 // @desc    Create prescription
 // @route   POST /api/prescriptions
@@ -94,10 +145,12 @@ exports.createPrescription = async (req, res, next) => {
       .populate('doctor', 'name email phone')
       .populate('patient', 'name email phone');
 
+    const [enriched] = await enrichPrescriptions([populated]);
+
     res.status(201).json({
       success: true,
       message: 'Prescription issued successfully.',
-      prescription: populated
+      prescription: enriched
     });
   } catch (error) {
     next(error);
@@ -150,12 +203,14 @@ exports.getPrescriptions = async (req, res, next) => {
       .skip(skip)
       .limit(Number(limit));
 
+    const enrichedPrescriptions = await enrichPrescriptions(prescriptions);
+
     res.status(200).json({
       success: true,
       total,
       page: Number(page),
       totalPages: Math.ceil(total / Number(limit)),
-      prescriptions
+      prescriptions: enrichedPrescriptions
     });
   } catch (error) {
     next(error);
@@ -192,9 +247,11 @@ exports.getPrescriptionById = async (req, res, next) => {
       }
     }
 
+    const [enriched] = await enrichPrescriptions([prescription]);
+
     res.status(200).json({
       success: true,
-      prescription
+      prescription: enriched
     });
   } catch (error) {
     next(error);

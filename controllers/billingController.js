@@ -1,6 +1,10 @@
 const Invoice = require('../models/Invoice');
 const AccountEntry = require('../models/AccountEntry');
 const User = require('../models/User');
+const Appointment = require('../models/Appointment');
+const DoctorProfile = require('../models/DoctorProfile');
+const LabRequest = require('../models/LabRequest');
+const BedAllocationHistory = require('../models/BedAllocationHistory');
 const AuditLog = require('../models/AuditLog');
 const mongoose = require('mongoose');
 
@@ -31,8 +35,12 @@ exports.getInvoices = async (req, res, next) => {
     const { category, status, search, page = 1, limit = 50 } = req.query;
     const query = {};
 
-    if (req.user.role === 'admin') {
-      query.hospitalAdmin = req.user.id;
+    if (req.user.role === 'admin' || req.user.role === 'staff') {
+      const tenantId = getTenantAdminId(req.user);
+      if (!tenantId) {
+        return res.status(403).json({ success: false, message: 'Hospital tenant could not be determined.' });
+      }
+      query.hospitalAdmin = tenantId;
     } else if (req.user.role === 'patient') {
       query.patient = req.user.id;
     }
@@ -70,14 +78,141 @@ exports.getInvoices = async (req, res, next) => {
   }
 };
 
+exports.getPatientCharges = async (req, res, next) => {
+  try {
+    const { patientId } = req.params;
+    if (!patientId || !mongoose.isValidObjectId(patientId)) {
+      return res.status(400).json({ success: false, message: 'A valid patient ID is required.' });
+    }
+
+    const tenantId = req.user.role === 'superadmin' ? null : getTenantAdminId(req.user);
+    if (req.user.role !== 'superadmin' && !tenantId) {
+      return res.status(403).json({ success: false, message: 'Hospital tenant could not be determined.' });
+    }
+
+    const patientQuery = { _id: patientId, role: 'patient' };
+    if (tenantId) {
+      patientQuery.$or = [{ hospitalAdmin: tenantId }, { createdBy: tenantId }];
+    }
+    const patient = await User.findOne(patientQuery).select('name email phone').lean();
+    if (!patient) {
+      return res.status(403).json({ success: false, message: 'Patient does not belong to this hospital.' });
+    }
+
+    const scope = tenantId ? { patient: patientId, hospitalAdmin: tenantId } : { patient: patientId };
+
+    const [appointments, labRequests, bedHistories, existingInvoices] = await Promise.all([
+      Appointment.find({ ...scope, status: { $nin: ['Cancelled', 'Rejected'] } })
+        .populate('doctor', 'name')
+        .sort({ appointmentDate: -1 })
+        .lean(),
+      LabRequest.find({ ...scope, status: { $nin: ['Cancelled', 'Rejected'] } })
+        .populate('labTest', 'testName testCode price category')
+        .sort({ createdAt: -1 })
+        .lean(),
+      BedAllocationHistory.find(scope).sort({ checkInTime: -1 }).lean(),
+      Invoice.find({ ...scope, status: { $ne: 'Refunded' } }).select('billedItems invoiceNumber').lean()
+    ]);
+
+    const doctorIds = [...new Set(appointments.map((a) => a.doctor?._id?.toString()).filter(Boolean))];
+    const doctorProfiles = doctorIds.length
+      ? await DoctorProfile.find({ user: { $in: doctorIds } }).select('user consultationFee').lean()
+      : [];
+    const feeMap = Object.fromEntries(doctorProfiles.map((dp) => [dp.user.toString(), Number(dp.consultationFee || 0)]));
+
+    const billedSourceMap = new Map();
+    existingInvoices.forEach((inv) => {
+      (inv.billedItems || []).forEach((item) => {
+        if (item.sourceId) {
+          billedSourceMap.set(item.sourceId.toString(), inv.invoiceNumber);
+        }
+      });
+    });
+
+    const charges = [];
+
+    appointments.forEach((appt) => {
+      const docId = appt.doctor?._id?.toString();
+      const fee = roundCurrency(docId ? feeMap[docId] || 0 : 0);
+      if (fee > 0) {
+        const sourceId = appt._id.toString();
+        charges.push({
+          kind: 'OPD',
+          sourceId,
+          label: `OPD Consultation — Dr. ${appt.doctor?.name || 'Physician'} (${new Date(appt.appointmentDate).toLocaleDateString('en-IN')})`,
+          date: appt.appointmentDate,
+          amount: fee,
+          alreadyBilled: billedSourceMap.has(sourceId),
+          invoiceNumber: billedSourceMap.get(sourceId) || null
+        });
+      }
+    });
+
+    labRequests.forEach((lr) => {
+      const price = roundCurrency(Number(lr.labTest?.price || 0));
+      if (price > 0) {
+        const sourceId = lr._id.toString();
+        charges.push({
+          kind: 'Lab',
+          sourceId,
+          label: `Lab Test: ${lr.labTest?.testName || 'Diagnostic Test'} (${lr.labTest?.testCode || 'LAB'})`,
+          date: lr.createdAt,
+          amount: price,
+          alreadyBilled: billedSourceMap.has(sourceId),
+          invoiceNumber: billedSourceMap.get(sourceId) || null
+        });
+      }
+    });
+
+    bedHistories.forEach((bh) => {
+      const sourceId = bh._id.toString();
+      const daily = Number(bh.dailyCharge || 0);
+      const isActiveStay = bh.status === 'active';
+      const days = isActiveStay
+        ? Math.max(1, Math.ceil(Math.max(0, Date.now() - new Date(bh.checkInTime).getTime()) / (1000 * 60 * 60 * 24)))
+        : Math.max(1, Number(bh.totalBilledDays || 1));
+      const stayCharge = roundCurrency(!isActiveStay && bh.totalCharge > 0 ? Number(bh.totalCharge) : days * daily);
+
+      if (stayCharge > 0) {
+        charges.push({
+          kind: 'IPD',
+          sourceId,
+          label: `IPD Bed Stay${isActiveStay ? ' (Active)' : ''}: Bed ${bh.bedNumber} (${days} day${days > 1 ? 's' : ''} × ₹${daily})`,
+          date: bh.checkInTime,
+          amount: stayCharge,
+          alreadyBilled: billedSourceMap.has(sourceId),
+          invoiceNumber: billedSourceMap.get(sourceId) || null
+        });
+      }
+    });
+
+    const unbilledTotal = roundCurrency(
+      charges.filter((c) => !c.alreadyBilled).reduce((sum, c) => sum + c.amount, 0)
+    );
+    const alreadyBilledTotal = roundCurrency(
+      charges.filter((c) => c.alreadyBilled).reduce((sum, c) => sum + c.amount, 0)
+    );
+
+    res.status(200).json({
+      success: true,
+      patient,
+      charges,
+      unbilledTotal,
+      alreadyBilledTotal
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 exports.createInvoice = async (req, res, next) => {
   try {
-    const { patientId, category, description, amount, paidAmount, paymentMethod } = req.body;
+    const { patientId, category, description, amount, paidAmount, paymentMethod, billedItems } = req.body;
     if (!patientId || !mongoose.isValidObjectId(patientId)) {
       return res.status(400).json({ success: false, message: 'A valid patient is required.' });
     }
-    if (!description || typeof description !== 'string' || description.trim().length < 3 || description.trim().length > 500) {
-      return res.status(400).json({ success: false, message: 'Description must be between 3 and 500 characters.' });
+    if (!description || typeof description !== 'string' || description.trim().length < 3 || description.trim().length > 1000) {
+      return res.status(400).json({ success: false, message: 'Description must be between 3 and 1000 characters.' });
     }
     if (amount === undefined) {
       return res.status(400).json({ success: false, message: 'Patient, description, and amount are required.' });
@@ -91,7 +226,7 @@ exports.createInvoice = async (req, res, next) => {
     if (!isValidCurrency(paid) || paid < 0 || paid > total) {
       return res.status(400).json({ success: false, message: 'Paid amount cannot be negative or greater than the invoice amount.' });
     }
-    const allowedCategories = ['OPD', 'IPD', 'Lab', 'Radiology', 'OT', 'Other'];
+    const allowedCategories = ['OPD', 'IPD', 'Lab', 'Radiology', 'OT', 'Consolidated', 'Other'];
     if (category && !allowedCategories.includes(category)) {
       return res.status(400).json({ success: false, message: 'Invalid billing category.' });
     }
@@ -125,11 +260,23 @@ exports.createInvoice = async (req, res, next) => {
 
     const status = paid >= total ? 'Paid' : paid > 0 ? 'Partial' : 'Pending';
 
+    const cleanBilledItems = Array.isArray(billedItems)
+      ? billedItems
+          .filter((item) => item && item.label && Number(item.amount) > 0)
+          .map((item) => ({
+            kind: ['OPD', 'IPD', 'Lab', 'Radiology', 'OT', 'Other'].includes(item.kind) ? item.kind : 'Other',
+            sourceId: item.sourceId && mongoose.isValidObjectId(item.sourceId) ? item.sourceId : null,
+            label: String(item.label).trim().slice(0, 200),
+            amount: roundCurrency(Number(item.amount))
+          }))
+      : [];
+
     const invoice = await Invoice.create({
       invoiceNumber,
       patient: patientId,
       category: category || 'OPD',
       description: description.trim(),
+      billedItems: cleanBilledItems,
       amount: roundCurrency(total),
       paidAmount: roundCurrency(paid),
       paymentMethod: paymentMethod || 'Cash',
@@ -178,7 +325,8 @@ exports.updateInvoice = async (req, res, next) => {
     const invoice = await Invoice.findById(req.params.id);
     if (!invoice) return res.status(404).json({ success: false, message: 'Invoice not found.' });
 
-    if (req.user.role === 'admin' && invoice.hospitalAdmin.toString() !== req.user.id) {
+    const tenantId = getTenantAdminId(req.user);
+    if ((req.user.role === 'admin' || req.user.role === 'staff') && (!tenantId || invoice.hospitalAdmin.toString() !== tenantId.toString())) {
       return res.status(403).json({ success: false, message: 'Access denied for this hospital tenant.' });
     }
     if (req.user.role === 'superadmin') {
@@ -233,7 +381,8 @@ exports.recordPayment = async (req, res, next) => {
   try {
     const invoice = await Invoice.findById(req.params.id);
     if (!invoice) return res.status(404).json({ success: false, message: 'Invoice not found.' });
-    if (invoice.hospitalAdmin.toString() !== req.user.id) {
+    const tenantId = getTenantAdminId(req.user);
+    if (!tenantId || invoice.hospitalAdmin.toString() !== tenantId.toString()) {
       return res.status(403).json({ success: false, message: 'Access denied for this hospital tenant.' });
     }
     if (invoice.status === 'Refunded') {
@@ -262,7 +411,7 @@ exports.recordPayment = async (req, res, next) => {
     const updated = await Invoice.findOneAndUpdate(
       {
         _id: invoice._id,
-        hospitalAdmin: req.user.id,
+        hospitalAdmin: tenantId,
         status: { $ne: 'Refunded' },
         $expr: {
           $lte: [
@@ -323,7 +472,8 @@ exports.refundInvoice = async (req, res, next) => {
   try {
     const invoice = await Invoice.findById(req.params.id);
     if (!invoice) return res.status(404).json({ success: false, message: 'Invoice not found.' });
-    if (invoice.hospitalAdmin.toString() !== req.user.id) {
+    const tenantId = getTenantAdminId(req.user);
+    if (!tenantId || invoice.hospitalAdmin.toString() !== tenantId.toString()) {
       return res.status(403).json({ success: false, message: 'Access denied for this hospital tenant.' });
     }
     if (!['Paid', 'Partial'].includes(invoice.status)) {
@@ -356,7 +506,7 @@ exports.refundInvoice = async (req, res, next) => {
     const updated = await Invoice.findOneAndUpdate(
       {
         _id: invoice._id,
-        hospitalAdmin: req.user.id,
+        hospitalAdmin: tenantId,
         status: { $in: ['Paid', 'Partial'] },
         $expr: {
           $lte: [
@@ -418,7 +568,8 @@ exports.deleteInvoice = async (req, res, next) => {
     const invoice = await Invoice.findById(req.params.id);
     if (!invoice) return res.status(404).json({ success: false, message: 'Invoice not found.' });
 
-    if (req.user.role === 'admin' && invoice.hospitalAdmin.toString() !== req.user.id) {
+    const tenantId = getTenantAdminId(req.user);
+    if ((req.user.role === 'admin' || req.user.role === 'staff') && (!tenantId || invoice.hospitalAdmin.toString() !== tenantId.toString())) {
       return res.status(403).json({ success: false, message: 'Access denied for this hospital tenant.' });
     }
     if (invoice.paidAmount > 0 || invoice.transactions.length > 0) {

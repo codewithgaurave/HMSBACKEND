@@ -43,10 +43,11 @@ exports.bookAppointment = async (req, res, next) => {
     if (!patient) {
       return res.status(404).json({ success: false, message: 'Active patient not found.' });
     }
-    if (req.user.role === 'admin') {
+    if (req.user.role === 'admin' || req.user.role === 'staff') {
+      const tenantId = (req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy))?.toString();
       const belongsToAdmin =
-        patient.hospitalAdmin?.toString() === req.user.id ||
-        patient.createdBy?.toString() === req.user.id;
+        tenantId &&
+        (patient.hospitalAdmin?.toString() === tenantId || patient.createdBy?.toString() === tenantId);
       if (!belongsToAdmin) {
         return res.status(403).json({ success: false, message: 'Patient is outside your hospital.' });
       }
@@ -77,10 +78,11 @@ exports.bookAppointment = async (req, res, next) => {
     if (!doctor) {
       return res.status(404).json({ success: false, message: 'Active doctor not found.' });
     }
-    if (req.user.role === 'admin') {
+    if (req.user.role === 'admin' || req.user.role === 'staff') {
+      const tenantId = (req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy))?.toString();
       const doctorBelongsToAdmin =
-        doctor.hospitalAdmin?.toString() === req.user.id ||
-        doctor.createdBy?.toString() === req.user.id;
+        tenantId &&
+        (doctor.hospitalAdmin?.toString() === tenantId || doctor.createdBy?.toString() === tenantId);
       if (!doctorBelongsToAdmin) {
         return res.status(403).json({ success: false, message: 'Doctor is outside your hospital.' });
       }
@@ -142,6 +144,8 @@ exports.bookAppointment = async (req, res, next) => {
 
     const hospAdmin = req.user.role === 'admin'
       ? req.user.id
+      : req.user.role === 'staff'
+      ? (req.user.hospitalAdmin || req.user.createdBy || doctor.hospitalAdmin || doctor.createdBy || null)
       : (doctor.hospitalAdmin || doctor.createdBy || null);
 
     const appointment = await Appointment.create({
@@ -193,10 +197,14 @@ exports.getAppointments = async (req, res, next) => {
       query.patient = req.user.id;
     } else if (req.user.role === 'doctor') {
       query.doctor = req.user.id;
-    } else if (req.user.role === 'admin') {
-      // Multi-tenant: Admin only sees appointments belonging to their hospital
+    } else if (req.user.role === 'admin' || req.user.role === 'staff') {
+      const tenantId = req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy);
+      if (!tenantId) {
+        return res.status(403).json({ success: false, message: 'Hospital tenant could not be determined.' });
+      }
+      // Multi-tenant: Admin & Staff only see appointments belonging to their hospital
       query.$or = [
-        { hospitalAdmin: req.user.id }
+        { hospitalAdmin: tenantId }
       ];
       if (doctorId) query.doctor = doctorId;
       if (patientId) query.patient = patientId;
@@ -262,11 +270,13 @@ exports.getAppointmentById = async (req, res, next) => {
     ) {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
-    if (req.user.role === 'admin') {
+    if (req.user.role === 'admin' || req.user.role === 'staff') {
+      const tenantId = (req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy))?.toString();
       if (
-        appointment.hospitalAdmin?.toString() !== req.user.id &&
-        appointment.patient?.hospitalAdmin?.toString() !== req.user.id &&
-        appointment.patient?.createdBy?.toString() !== req.user.id
+        !tenantId ||
+        (appointment.hospitalAdmin?.toString() !== tenantId &&
+          appointment.patient?.hospitalAdmin?.toString() !== tenantId &&
+          appointment.patient?.createdBy?.toString() !== tenantId)
       ) {
         return res.status(403).json({ success: false, message: 'Access denied: Appointment belongs to another hospital.' });
       }
@@ -326,21 +336,22 @@ exports.updateAppointmentStatus = async (req, res, next) => {
           message: 'Access denied: You can only update appointments assigned to your schedule.'
         });
       }
-    } else if (req.user.role === 'admin') {
-      if (appointment.hospitalAdmin?.toString() !== req.user.id) {
+    } else if (req.user.role === 'admin' || req.user.role === 'staff') {
+      const tenantId = (req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy))?.toString();
+      if (!tenantId || appointment.hospitalAdmin?.toString() !== tenantId) {
         return res.status(403).json({ success: false, message: 'Access denied: Appointment belongs to another hospital.' });
       }
     }
 
     // Workflow transition validations
-    if (appointment.status === 'Completed' && req.user.role !== 'admin') {
+    if (appointment.status === 'Completed' && !['admin', 'staff'].includes(req.user.role)) {
       return res.status(400).json({
         success: false,
         message: 'Cannot modify a consultation encounter that has already been completed.'
       });
     }
 
-    if (['Cancelled', 'Rejected'].includes(appointment.status) && req.user.role !== 'admin') {
+    if (['Cancelled', 'Rejected'].includes(appointment.status) && !['admin', 'staff'].includes(req.user.role)) {
       return res.status(400).json({
         success: false,
         message: `Cannot modify an appointment that is already ${appointment.status.toLowerCase()}.`
@@ -418,8 +429,11 @@ exports.rescheduleAppointment = async (req, res, next) => {
     if (req.user.role === 'doctor' && appointment.doctor.toString() !== req.user.id) {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
-    if (req.user.role === 'admin' && appointment.hospitalAdmin?.toString() !== req.user.id) {
-      return res.status(403).json({ success: false, message: 'Access denied: Appointment belongs to another hospital.' });
+    if (req.user.role === 'admin' || req.user.role === 'staff') {
+      const tenantId = (req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy))?.toString();
+      if (!tenantId || appointment.hospitalAdmin?.toString() !== tenantId) {
+        return res.status(403).json({ success: false, message: 'Access denied: Appointment belongs to another hospital.' });
+      }
     }
 
     const newDate = new Date(appointmentDate);
@@ -529,12 +543,11 @@ exports.updateAppointmentVitals = async (req, res, next) => {
       return res.status(403).json({ success: false, message: 'Not authorized to update vitals for this appointment.' });
     }
 
-    if (
-      req.user.role === 'admin' &&
-      appointment.hospitalAdmin &&
-      appointment.hospitalAdmin.toString() !== req.user.id
-    ) {
-      return res.status(403).json({ success: false, message: 'Not authorized for this hospital tenant.' });
+    if (['admin', 'staff'].includes(req.user.role)) {
+      const tenantId = (req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy))?.toString();
+      if (appointment.hospitalAdmin && appointment.hospitalAdmin.toString() !== tenantId) {
+        return res.status(403).json({ success: false, message: 'Not authorized for this hospital tenant.' });
+      }
     }
 
     appointment.vitals = {

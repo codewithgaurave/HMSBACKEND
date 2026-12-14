@@ -21,11 +21,15 @@ exports.getAllPatients = async (req, res, next) => {
 
     const userQuery = { role: 'patient' };
 
-    // Multi-tenant SaaS: If requested by Admin, only return patients created by or admitted under this Admin
-    if (req.user && req.user.role === 'admin') {
+    // Multi-tenant SaaS: If requested by Admin or Staff, only return patients belonging to their hospital
+    if (req.user && (req.user.role === 'admin' || req.user.role === 'staff')) {
+      const tenantId = req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy);
+      if (!tenantId) {
+        return res.status(403).json({ success: false, message: 'Hospital tenant could not be determined.' });
+      }
       userQuery.$or = [
-        { hospitalAdmin: req.user.id },
-        { createdBy: req.user.id }
+        { hospitalAdmin: tenantId },
+        { createdBy: tenantId }
       ];
     } else if (req.user && req.user.role === 'doctor') {
       const appointmentPatientIds = await Appointment.find({ doctor: req.user.id }).distinct('patient');
@@ -124,10 +128,11 @@ exports.getPatientById = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Patient not found.' });
     }
 
-    if (req.user.role === 'admin') {
+    if (req.user.role === 'admin' || req.user.role === 'staff') {
+      const tenantId = (req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy))?.toString();
       if (
-        user.hospitalAdmin?.toString() !== req.user.id &&
-        user.createdBy?.toString() !== req.user.id
+        !tenantId ||
+        (user.hospitalAdmin?.toString() !== tenantId && user.createdBy?.toString() !== tenantId)
       ) {
         return res.status(403).json({ success: false, message: 'Forbidden: Patient belongs to another hospital.' });
       }
@@ -200,10 +205,11 @@ exports.updatePatientProfile = async (req, res, next) => {
     if (!user) {
       return res.status(404).json({ success: false, message: 'Patient user not found.' });
     }
-    if (req.user.role === 'admin') {
+    if (req.user.role === 'admin' || req.user.role === 'staff') {
+      const tenantId = (req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy))?.toString();
       if (
-        user.hospitalAdmin?.toString() !== req.user.id &&
-        user.createdBy?.toString() !== req.user.id
+        !tenantId ||
+        (user.hospitalAdmin?.toString() !== tenantId && user.createdBy?.toString() !== tenantId)
       ) {
         return res.status(403).json({ success: false, message: 'Forbidden: Patient belongs to another hospital.' });
       }
@@ -362,10 +368,11 @@ exports.getPatientDashboard = async (req, res, next) => {
     if (!patient || patient.role !== 'patient') {
       return res.status(404).json({ success: false, message: 'Patient not found.' });
     }
-    if (req.user.role === 'admin') {
+    if (req.user.role === 'admin' || req.user.role === 'staff') {
+      const tenantId = (req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy))?.toString();
       if (
-        patient.hospitalAdmin?.toString() !== req.user.id &&
-        patient.createdBy?.toString() !== req.user.id
+        !tenantId ||
+        (patient.hospitalAdmin?.toString() !== tenantId && patient.createdBy?.toString() !== tenantId)
       ) {
         return res.status(403).json({ success: false, message: 'Forbidden: Patient belongs to another hospital.' });
       }
@@ -684,10 +691,11 @@ exports.getPatientHistory = async (req, res, next) => {
     if (!patient || patient.role !== 'patient') {
       return res.status(404).json({ success: false, message: 'Patient not found.' });
     }
-    if (req.user.role === 'admin') {
+    if (req.user.role === 'admin' || req.user.role === 'staff') {
+      const tenantId = (req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy))?.toString();
       if (
-        patient.hospitalAdmin?.toString() !== req.user.id &&
-        patient.createdBy?.toString() !== req.user.id
+        !tenantId ||
+        (patient.hospitalAdmin?.toString() !== tenantId && patient.createdBy?.toString() !== tenantId)
       ) {
         return res.status(403).json({ success: false, message: 'Forbidden: Patient belongs to another hospital.' });
       }

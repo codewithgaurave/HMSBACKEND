@@ -12,10 +12,10 @@ const { protect, authorize } = require('../middleware/authMiddleware');
 
 router.use(protect);
 
-router.get('/', authorize('admin', 'doctor', 'nurse'), getAllPatients);
+router.get('/', authorize('admin', 'doctor', 'nurse', 'staff'), getAllPatients);
 router.get('/:id', getPatientById);
 router.get('/:id/dashboard', getPatientDashboard);
-router.put('/:id', authorize('patient', 'admin'), updatePatientProfile);
+router.put('/:id', authorize('patient', 'admin', 'staff'), updatePatientProfile);
 router.delete('/:id', authorize('admin'), deletePatient);
 router.get('/:id/history', getPatientHistory);
 

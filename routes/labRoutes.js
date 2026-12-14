@@ -8,6 +8,7 @@ const {
   updateLabTest,
   toggleLabTestStatus,
   deleteLabTest,
+  getEligibleLabSpecialists,
   createLabRequest,
   getLabRequests,
   getLabRequestById,
@@ -34,6 +35,7 @@ router.get('/dashboard-stats', protect, authorize('superadmin', 'admin', 'lab'),
 
 // ==================== REQUESTS PIPELINE ==================== //
 router.use(protect);
+router.get('/specialists', getEligibleLabSpecialists);
 router
   .route('/requests')
   .get(getLabRequests)

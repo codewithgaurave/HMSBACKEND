@@ -133,6 +133,7 @@ app.use('/api/ambulance', require('./routes/ambulanceRoutes'));
 app.use('/api/inventory', require('./routes/inventoryRoutes'));
 app.use('/api/hr', require('./routes/hrRoutes'));
 app.use('/api/notifications', require('./routes/notificationRoutes'));
+app.use('/api/certificates', require('./routes/certificateRoutes'));
 
 // Serve frontend production build if present (SPA fallback)
 const distPath = path.join(__dirname, '../frontend/dist');

@@ -101,8 +101,17 @@ exports.login = async (req, res, next) => {
       });
     }
 
-    // Include password field which is select: false by default
-    const user = await User.findOne({ email: email.toLowerCase() }).select('+password');
+    // Include password field which is select: false by default.
+    // Fallback strips Gmail dots for accounts created earlier by express-validator's default normalizeEmail().
+    const normalizedLower = email.trim().toLowerCase();
+    let user = await User.findOne({ email: normalizedLower }).select('+password');
+    if (!user && (normalizedLower.endsWith('@gmail.com') || normalizedLower.endsWith('@googlemail.com'))) {
+      const [localPart, domain] = normalizedLower.split('@');
+      const dotlessEmail = `${localPart.replace(/\./g, '')}@${domain}`;
+      if (dotlessEmail !== normalizedLower) {
+        user = await User.findOne({ email: dotlessEmail }).select('+password');
+      }
+    }
 
     if (!user) {
       return res.status(401).json({

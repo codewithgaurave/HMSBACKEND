@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const LabTest = require('../models/LabTest');
 const LabRequest = require('../models/LabRequest');
 const LabResult = require('../models/LabResult');
@@ -11,6 +12,35 @@ const getLabTenantId = (user) => {
   return user.role === 'admin' ? user.id : (user.hospitalAdmin || user.createdBy || null);
 };
 
+const isSpecialistAuthorizedForTest = (specialist, labTest) => {
+  if (!specialist || !labTest) return false;
+  const hasTest = (specialist.assignedLabTests || []).some(
+    (id) => id && id.toString() === labTest._id.toString()
+  );
+  const hasCategory = (specialist.assignedLabCategories || []).includes(labTest.category);
+  return hasTest || hasCategory;
+};
+
+const ensureLabRequestStaffAccess = (labReq, user) => {
+  if (!labReq || !user) return null;
+  if (user.role === 'lab') {
+    const assignedId = labReq.assignedStaff?._id
+      ? labReq.assignedStaff._id.toString()
+      : labReq.assignedStaff?.toString();
+    if (!assignedId || assignedId !== user.id.toString()) {
+      return 'Access denied: This specimen order is assigned to another Lab Specialist.';
+    }
+  } else if (user.role === 'admin') {
+    const hospId = labReq.hospitalAdmin?._id
+      ? labReq.hospitalAdmin._id.toString()
+      : labReq.hospitalAdmin?.toString();
+    if (hospId && hospId !== user.id.toString()) {
+      return 'Access denied: This specimen order belongs to another hospital.';
+    }
+  }
+  return null;
+};
+
 // ==================== 1. LAB DASHBOARD STATISTICS ==================== //
 
 // @desc    Get real-time lab dashboard statistics & workload metrics
@@ -19,10 +49,14 @@ const getLabTenantId = (user) => {
 exports.getLabDashboardStats = async (req, res, next) => {
   try {
     const isLabStaff = req.user.role === 'lab';
+    const labTenant = req.user.hospitalAdmin || req.user.createdBy;
     const labScope = req.user.role === 'admin'
-      ? { hospitalAdmin: req.user.id }
+      ? { hospitalAdmin: new mongoose.Types.ObjectId(req.user.id) }
       : isLabStaff
-        ? { hospitalAdmin: req.user.hospitalAdmin || req.user.createdBy }
+        ? {
+            ...(labTenant ? { hospitalAdmin: new mongoose.Types.ObjectId(labTenant) } : {}),
+            assignedStaff: new mongoose.Types.ObjectId(req.user.id)
+          }
         : {};
 
     // Base query: parallel counts
@@ -584,12 +618,69 @@ exports.deleteLabTest = async (req, res, next) => {
 
 // ==================== 3. LAB TEST REQUESTS & PIPELINE ==================== //
 
+// @desc    Get active lab specialists for hospital (optionally filtered by diagnostic testId)
+// @route   GET /api/lab/specialists
+// @access  Private
+exports.getEligibleLabSpecialists = async (req, res, next) => {
+  try {
+    const { testId } = req.query;
+    let labTest = null;
+
+    if (testId) {
+      if (!mongoose.isValidObjectId(testId)) {
+        return res.status(400).json({ success: false, message: 'Invalid diagnostic test identifier.' });
+      }
+      labTest = await LabTest.findById(testId).lean();
+      if (!labTest) {
+        return res.status(404).json({ success: false, message: 'Diagnostic test not found.' });
+      }
+    }
+
+    const tenantId = getLabTenantId(req.user) || labTest?.hospitalAdmin || labTest?.createdBy || null;
+    if (
+      labTest &&
+      getLabTenantId(req.user) &&
+      labTest.hospitalAdmin &&
+      labTest.hospitalAdmin.toString() !== getLabTenantId(req.user).toString()
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied: Selected diagnostic test belongs to another hospital.'
+      });
+    }
+
+    const staffQuery = { role: 'lab', status: 'active' };
+    if (tenantId) {
+      staffQuery.$or = [{ hospitalAdmin: tenantId }, { createdBy: tenantId }];
+    }
+
+    const allSpecialists = await User.find(staffQuery)
+      .select('name email phone assignedLabCategories assignedLabTests')
+      .populate('assignedLabTests', 'testName testCode category')
+      .sort({ name: 1 })
+      .lean();
+
+    const specialists = labTest
+      ? allSpecialists.filter((s) => isSpecialistAuthorizedForTest(s, labTest))
+      : allSpecialists;
+
+    res.status(200).json({
+      success: true,
+      count: specialists.length,
+      specialists
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // @desc    Create new lab request (Doctor, Patient, or Admin)
 // @route   POST /api/lab/requests
 // @access  Private
 exports.createLabRequest = async (req, res, next) => {
   try {
-    let { patientId, doctorId, testId, priority, clinicalNotes } = req.body;
+    let { patientId, doctorId, testId, priority, clinicalNotes, assignedStaff, labSpecialistId } = req.body;
+    const selectedSpecialistId = assignedStaff || labSpecialistId || null;
 
     if (req.user.role === 'patient') {
       patientId = req.user.id;
@@ -625,6 +716,34 @@ exports.createLabRequest = async (req, res, next) => {
       });
     }
 
+    if (!selectedSpecialistId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select an assigned Lab Specialist for this diagnostic test. If none appears, ask Hospital Admin to assign one first.'
+      });
+    }
+    if (!mongoose.isValidObjectId(selectedSpecialistId)) {
+      return res.status(400).json({ success: false, message: 'Invalid Lab Specialist selected.' });
+    }
+
+    const specialistQuery = { _id: selectedSpecialistId, role: 'lab', status: 'active' };
+    if (tenantId) {
+      specialistQuery.$or = [{ hospitalAdmin: tenantId }, { createdBy: tenantId }];
+    }
+    const assignedSpecialist = await User.findOne(specialistQuery).lean();
+    if (!assignedSpecialist) {
+      return res.status(404).json({
+        success: false,
+        message: 'Selected Lab Specialist is inactive or does not belong to this hospital.'
+      });
+    }
+    if (!isSpecialistAuthorizedForTest(assignedSpecialist, labTest)) {
+      return res.status(400).json({
+        success: false,
+        message: `Lab Specialist "${assignedSpecialist.name}" is not authorized for "${labTest.testName}" (${labTest.category}).`
+      });
+    }
+
     // Calculate expected turnaround completion date
     const expectedHours = labTest.turnaroundHours || 24;
     const expectedCompletionDate = new Date(Date.now() + expectedHours * 3600 * 1000);
@@ -634,6 +753,7 @@ exports.createLabRequest = async (req, res, next) => {
       doctor: doctorId || null,
       labTest: testId,
       requestedBy: req.user.id,
+      assignedStaff: assignedSpecialist._id,
       priority: priority || 'Normal',
       sampleType: labTest.sampleType,
       clinicalNotes: clinicalNotes ? clinicalNotes.trim() : '',
@@ -645,7 +765,7 @@ exports.createLabRequest = async (req, res, next) => {
           status: 'Requested',
           updatedBy: req.user.id,
           timestamp: new Date(),
-          note: `Test requested by ${req.user.name} (${req.user.role})`
+          note: `Test requested by ${req.user.name} (${req.user.role}) -> Assigned to ${assignedSpecialist.name}`
         }
       ]
     });
@@ -660,6 +780,7 @@ exports.createLabRequest = async (req, res, next) => {
         testId: labTest._id.toString(),
         testName: labTest.testName,
         patientId,
+        assignedStaff: assignedSpecialist._id.toString(),
         priority: request.priority
       }
     });
@@ -667,7 +788,8 @@ exports.createLabRequest = async (req, res, next) => {
     const populated = await LabRequest.findById(request._id)
       .populate('labTest')
       .populate('patient', 'name email phone')
-      .populate('doctor', 'name email');
+      .populate('doctor', 'name email')
+      .populate('assignedStaff', 'name email');
 
     res.status(201).json({
       success: true,
@@ -706,6 +828,7 @@ exports.getLabRequests = async (req, res, next) => {
     } else if (req.user.role === 'lab') {
       const tenantId = getLabTenantId(req.user);
       if (tenantId) query.hospitalAdmin = tenantId;
+      query.assignedStaff = req.user.id;
     }
 
     // Status filter
@@ -810,6 +933,10 @@ exports.getLabRequestById = async (req, res, next) => {
     if (req.user.role === 'doctor' && labReq.doctor && labReq.doctor._id.toString() !== req.user.id) {
       return res.status(403).json({ success: false, message: 'Unauthorized access to this patient request.' });
     }
+    const staffAccessErr = ensureLabRequestStaffAccess(labReq, req.user);
+    if (staffAccessErr) {
+      return res.status(403).json({ success: false, message: staffAccessErr });
+    }
 
     res.status(200).json({ success: true, labRequest: labReq });
   } catch (error) {
@@ -848,6 +975,10 @@ exports.updateRequestStatus = async (req, res, next) => {
     const labReq = await LabRequest.findById(req.params.id).populate('labTest');
     if (!labReq) {
       return res.status(404).json({ success: false, message: 'Lab request not found.' });
+    }
+    const staffAccessErr = ensureLabRequestStaffAccess(labReq, req.user);
+    if (staffAccessErr) {
+      return res.status(403).json({ success: false, message: staffAccessErr });
     }
 
     // Enforce valid transitions state machine
@@ -954,6 +1085,10 @@ exports.recordLabResult = async (req, res, next) => {
     const labReq = await LabRequest.findById(requestId).populate('labTest');
     if (!labReq) {
       return res.status(404).json({ success: false, message: 'Lab request not found.' });
+    }
+    const staffAccessErr = ensureLabRequestStaffAccess(labReq, req.user);
+    if (staffAccessErr) {
+      return res.status(403).json({ success: false, message: staffAccessErr });
     }
 
     let parsedParameters = parameters;
@@ -1094,6 +1229,10 @@ exports.reviewAndReleaseResult = async (req, res, next) => {
     if (!labReq) {
       return res.status(404).json({ success: false, message: 'Lab request not found.' });
     }
+    const staffAccessErr = ensureLabRequestStaffAccess(labReq, req.user);
+    if (staffAccessErr) {
+      return res.status(403).json({ success: false, message: staffAccessErr });
+    }
 
     const result = await LabResult.findOne({ labRequest: req.params.requestId });
     if (!result) {
@@ -1210,6 +1349,10 @@ exports.getLabResult = async (req, res, next) => {
         });
       }
     }
+    const staffAccessErr = ensureLabRequestStaffAccess(result.labRequest, req.user);
+    if (staffAccessErr) {
+      return res.status(403).json({ success: false, message: staffAccessErr });
+    }
 
     res.status(200).json({
       success: true,
@@ -1244,6 +1387,10 @@ exports.downloadReportFile = async (req, res, next) => {
           message: 'Report is not yet released for download.'
         });
       }
+    }
+    const staffAccessErr = ensureLabRequestStaffAccess(result.labRequest, req.user);
+    if (staffAccessErr) {
+      return res.status(403).json({ success: false, message: staffAccessErr });
     }
 
     if (!result.reportFileUrl) {
