@@ -9,7 +9,7 @@ const quotaRequestSchema = new mongoose.Schema(
     },
     resourceType: {
       type: String,
-      enum: ['doctors', 'staffs', 'beds', 'departments', 'labs'],
+      enum: ['doctors', 'staffs', 'beds', 'departments', 'labs', 'drivers'],
       required: true
     },
     currentLimit: {

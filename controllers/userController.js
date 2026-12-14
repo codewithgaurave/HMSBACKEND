@@ -226,6 +226,28 @@ exports.createUser = async (req, res, next) => {
             message: 'Permission denied: Super Administrator has restricted your permission to add patients.'
           });
         }
+
+        if (role === 'driver') {
+          if (adminUser.permissions?.canManageDrivers === false) {
+            return res.status(403).json({
+              success: false,
+              message: 'Permission denied: Super Administrator has restricted your permission to add drivers.'
+            });
+          }
+          const maxDrivers = adminUser.quotas?.maxDrivers ?? 5;
+          const currentDriversCount = await User.countDocuments({ role: 'driver', createdBy: adminUser._id });
+          if (maxDrivers > 0 && currentDriversCount >= maxDrivers) {
+            return res.status(403).json({
+              success: false,
+              quotaExceeded: true,
+              resourceType: 'drivers',
+              resourceLabel: 'Drivers',
+              currentUsage: currentDriversCount,
+              currentLimit: maxDrivers,
+              message: `Driver quota limit reached (${currentDriversCount}/${maxDrivers}). Please submit a quota extension request to the Super Administrator.`
+            });
+          }
+        }
       }
     }
 
@@ -250,7 +272,8 @@ exports.createUser = async (req, res, next) => {
       maxStaffs: Number(req.body.quotas.maxStaffs) >= 0 ? Number(req.body.quotas.maxStaffs) : 50,
       maxBeds: Number(req.body.quotas.maxBeds) >= 0 ? Number(req.body.quotas.maxBeds) : 100,
       maxDepartments: Number(req.body.quotas.maxDepartments) >= 0 ? Number(req.body.quotas.maxDepartments) : 20,
-      maxLabs: Number(req.body.quotas.maxLabs) >= 0 ? Number(req.body.quotas.maxLabs) : 50
+      maxLabs: Number(req.body.quotas.maxLabs) >= 0 ? Number(req.body.quotas.maxLabs) : 50,
+      maxDrivers: Number(req.body.quotas.maxDrivers) >= 0 ? Number(req.body.quotas.maxDrivers) : 5
     } : undefined;
 
     const adminPermissions = req.body.permissions ? {
@@ -261,7 +284,8 @@ exports.createUser = async (req, res, next) => {
       canManageLabs: req.body.permissions.canManageLabs !== false,
       canManagePatients: req.body.permissions.canManagePatients !== false,
       canManageAppointments: req.body.permissions.canManageAppointments !== false,
-      canManageSettings: req.body.permissions.canManageSettings !== false
+      canManageSettings: req.body.permissions.canManageSettings !== false,
+      canManageDrivers: req.body.permissions.canManageDrivers !== false
     } : undefined;
 
     const user = await User.create({
@@ -425,7 +449,8 @@ exports.updateUser = async (req, res, next) => {
           maxStaffs: Number(req.body.quotas.maxStaffs) >= 0 ? Number(req.body.quotas.maxStaffs) : (user.quotas?.maxStaffs ?? 50),
           maxBeds: Number(req.body.quotas.maxBeds) >= 0 ? Number(req.body.quotas.maxBeds) : (user.quotas?.maxBeds ?? 100),
           maxDepartments: Number(req.body.quotas.maxDepartments) >= 0 ? Number(req.body.quotas.maxDepartments) : (user.quotas?.maxDepartments ?? 20),
-          maxLabs: Number(req.body.quotas.maxLabs) >= 0 ? Number(req.body.quotas.maxLabs) : (user.quotas?.maxLabs ?? 50)
+          maxLabs: Number(req.body.quotas.maxLabs) >= 0 ? Number(req.body.quotas.maxLabs) : (user.quotas?.maxLabs ?? 50),
+          maxDrivers: Number(req.body.quotas.maxDrivers) >= 0 ? Number(req.body.quotas.maxDrivers) : (user.quotas?.maxDrivers ?? 5)
         };
       }
       if (req.body.permissions) {
@@ -437,7 +462,8 @@ exports.updateUser = async (req, res, next) => {
           canManageLabs: req.body.permissions.canManageLabs !== false,
           canManagePatients: req.body.permissions.canManagePatients !== false,
           canManageAppointments: req.body.permissions.canManageAppointments !== false,
-          canManageSettings: req.body.permissions.canManageSettings !== false
+          canManageSettings: req.body.permissions.canManageSettings !== false,
+          canManageDrivers: req.body.permissions.canManageDrivers !== false
         };
       }
     }
@@ -880,6 +906,7 @@ exports.getAdminOverview = async (req, res, next) => {
     const [
       doctorsCount,
       staffsCount,
+      driversCount,
       patientsCount,
       departmentsCount,
       bedsCount,
@@ -888,6 +915,7 @@ exports.getAdminOverview = async (req, res, next) => {
     ] = await Promise.all([
       User.countDocuments({ role: 'doctor', createdBy: admin._id }),
       User.countDocuments({ role: { $in: ['lab', 'staff', 'receptionist', 'nurse'] }, createdBy: admin._id }),
+      User.countDocuments({ role: 'driver', createdBy: admin._id }),
       User.countDocuments({ role: 'patient', createdBy: admin._id }),
       Department.countDocuments({ createdBy: admin._id }),
       Bed.countDocuments({ createdBy: admin._id }),
@@ -900,7 +928,8 @@ exports.getAdminOverview = async (req, res, next) => {
       maxStaffs: 50,
       maxBeds: 100,
       maxDepartments: 20,
-      maxLabs: 50
+      maxLabs: 50,
+      maxDrivers: 5
     };
 
     const permissions = admin.permissions || {
@@ -911,7 +940,8 @@ exports.getAdminOverview = async (req, res, next) => {
       canManageLabs: true,
       canManagePatients: true,
       canManageAppointments: true,
-      canManageSettings: true
+      canManageSettings: true,
+      canManageDrivers: true
     };
 
     res.status(200).json({
@@ -932,6 +962,7 @@ exports.getAdminOverview = async (req, res, next) => {
       usage: {
         doctors: { current: doctorsCount, max: quotas.maxDoctors },
         staffs: { current: staffsCount, max: quotas.maxStaffs },
+        drivers: { current: driversCount, max: quotas.maxDrivers ?? 5 },
         beds: { current: bedsCount, max: quotas.maxBeds },
         departments: { current: departmentsCount, max: quotas.maxDepartments },
         labs: { current: labsCount, max: quotas.maxLabs },

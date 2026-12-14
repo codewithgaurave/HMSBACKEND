@@ -4,6 +4,7 @@ const ambulanceTripSchema = new mongoose.Schema(
   {
     tripCode: { type: String, required: true, trim: true },
     vehicleNumber: { type: String, required: true, trim: true },
+    driver: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     driverName: { type: String, required: true, trim: true },
     driverPhone: { type: String, trim: true, default: '' },
     patientName: { type: String, trim: true, default: '' },

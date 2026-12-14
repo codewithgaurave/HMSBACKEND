@@ -29,7 +29,7 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ['superadmin', 'admin', 'doctor', 'patient', 'lab', 'nurse'],
+      enum: ['superadmin', 'admin', 'doctor', 'patient', 'lab', 'nurse', 'driver'],
       default: 'patient'
     },
     phone: {
@@ -86,6 +86,10 @@ const userSchema = new mongoose.Schema(
       maxLabs: {
         type: Number,
         default: 50 // Total diagnostic test catalog items
+      },
+      maxDrivers: {
+        type: Number,
+        default: 5 // Total drivers allowed to be registered
       }
     },
     // SuperAdmin Controlled Module Feature Access Toggles for Admins
@@ -97,7 +101,8 @@ const userSchema = new mongoose.Schema(
       canManageLabs: { type: Boolean, default: true },
       canManagePatients: { type: Boolean, default: true },
       canManageAppointments: { type: Boolean, default: true },
-      canManageSettings: { type: Boolean, default: true }
+      canManageSettings: { type: Boolean, default: true },
+      canManageDrivers: { type: Boolean, default: true }
     },
     lastLogin: {
       type: Date

@@ -472,9 +472,10 @@ exports.getSuperAdminAnalytics = async (req, res, next) => {
     const admins = await User.find({ role: 'admin' }).select('name email quotas status createdAt').limit(10);
     const adminCapacityBreakdown = await Promise.all(
       admins.map(async (adm) => {
-        const [docsCount, staffsCount, bedsCount, deptsCount, labsCount] = await Promise.all([
+        const [docsCount, staffsCount, driversCount, bedsCount, deptsCount, labsCount] = await Promise.all([
           User.countDocuments({ role: 'doctor', createdBy: adm._id }),
           User.countDocuments({ role: { $in: ['staff', 'receptionist', 'nurse'] }, createdBy: adm._id }),
+          User.countDocuments({ role: 'driver', createdBy: adm._id }),
           Bed.countDocuments({ createdBy: adm._id }),
           Department.countDocuments({ createdBy: adm._id }),
           LabTest.countDocuments({ createdBy: adm._id })
@@ -490,11 +491,13 @@ exports.getSuperAdminAnalytics = async (req, res, next) => {
             maxStaffs: 50,
             maxBeds: 100,
             maxDepartments: 20,
-            maxLabs: 50
+            maxLabs: 50,
+            maxDrivers: 5
           },
           consumed: {
             doctors: docsCount,
             staffs: staffsCount,
+            drivers: driversCount,
             beds: bedsCount,
             departments: deptsCount,
             labs: labsCount

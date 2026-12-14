@@ -4,7 +4,7 @@ const { getAmbulanceTrips, createAmbulanceTrip, updateAmbulanceTrip, deleteAmbul
 const { protect, authorize } = require('../middleware/authMiddleware');
 
 router.use(protect);
-router.route('/').get(authorize('superadmin', 'admin'), getAmbulanceTrips).post(authorize('superadmin', 'admin'), createAmbulanceTrip);
-router.route('/:id').patch(authorize('superadmin', 'admin'), updateAmbulanceTrip).delete(authorize('superadmin', 'admin'), deleteAmbulanceTrip);
+router.route('/').get(authorize('superadmin', 'admin', 'driver'), getAmbulanceTrips).post(authorize('superadmin', 'admin'), createAmbulanceTrip);
+router.route('/:id').patch(authorize('superadmin', 'admin', 'driver'), updateAmbulanceTrip).delete(authorize('superadmin', 'admin'), deleteAmbulanceTrip);
 
 module.exports = router;
