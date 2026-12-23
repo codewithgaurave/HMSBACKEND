@@ -29,7 +29,7 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ['superadmin', 'admin', 'doctor', 'patient', 'lab', 'nurse', 'driver', 'staff'],
+      enum: ['superadmin', 'admin', 'doctor', 'patient', 'lab', 'radiologist', 'nurse', 'driver', 'staff'],
       default: 'patient'
     },
     phone: {
@@ -90,6 +90,10 @@ const userSchema = new mongoose.Schema(
       maxDrivers: {
         type: Number,
         default: 5 // Total drivers allowed to be registered
+      },
+      maxAmbulances: {
+        type: Number,
+        default: 5 // Total ambulance vehicles allowed to be registered
       }
     },
     // SuperAdmin Controlled Module Feature Access Toggles for Admins
@@ -102,7 +106,8 @@ const userSchema = new mongoose.Schema(
       canManagePatients: { type: Boolean, default: true },
       canManageAppointments: { type: Boolean, default: true },
       canManageSettings: { type: Boolean, default: true },
-      canManageDrivers: { type: Boolean, default: true }
+      canManageDrivers: { type: Boolean, default: true },
+      canManageAmbulances: { type: Boolean, default: true }
     },
     // Specialized laboratory capabilities (for role === 'lab')
     assignedLabCategories: [

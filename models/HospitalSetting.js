@@ -64,6 +64,12 @@ const hospitalSettingSchema = new mongoose.Schema(
         default: true
       }
     },
+    // Multi-tenant: Belongs to specific Hospital Admin (null = platform default fallback)
+    hospitalAdmin: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null
+    },
     updatedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User'
@@ -73,5 +79,7 @@ const hospitalSettingSchema = new mongoose.Schema(
     timestamps: true
   }
 );
+
+hospitalSettingSchema.index({ hospitalAdmin: 1 });
 
 module.exports = mongoose.model('HospitalSetting', hospitalSettingSchema);

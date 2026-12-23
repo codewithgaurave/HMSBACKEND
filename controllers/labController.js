@@ -12,6 +12,23 @@ const getLabTenantId = (user) => {
   return user.role === 'admin' ? user.id : (user.hospitalAdmin || user.createdBy || null);
 };
 
+let legacyLabIndexDropped = false;
+const ensureScopedLabIndexes = async () => {
+  if (legacyLabIndexDropped) return;
+  legacyLabIndexDropped = true;
+  try {
+    const indexes = await LabTest.collection.indexes();
+    for (const idx of indexes) {
+      if (idx.name === 'testCode_1' && idx.unique) {
+        await LabTest.collection.dropIndex(idx.name).catch(() => {});
+      }
+    }
+    await LabTest.syncIndexes().catch(() => {});
+  } catch {
+    // Ignore index inspection errors if collection doesn't exist yet
+  }
+};
+
 const isSpecialistAuthorizedForTest = (specialist, labTest) => {
   if (!specialist || !labTest) return false;
   const hasTest = (specialist.assignedLabTests || []).some(
@@ -434,12 +451,17 @@ exports.createLabTest = async (req, res, next) => {
       }
     }
 
+    await ensureScopedLabIndexes();
+    const tenantId = getLabTenantId(req.user);
     const formattedCode = testCode.trim().toUpperCase();
-    const existing = await LabTest.findOne({ testCode: formattedCode });
+    const existing = await LabTest.findOne({
+      ...(tenantId ? { $or: [{ hospitalAdmin: tenantId }, { createdBy: tenantId }] } : {}),
+      testCode: formattedCode
+    });
     if (existing) {
       return res.status(400).json({
         success: false,
-        message: `Test code "${formattedCode}" is already in use. Test codes must be unique.`
+        message: `Test code "${formattedCode}" is already in use in your hospital.`
       });
     }
 
@@ -455,7 +477,7 @@ exports.createLabTest = async (req, res, next) => {
       description: description ? description.trim() : '',
       preparationInstructions: preparationInstructions ? preparationInstructions.trim() : '',
       isActive: true,
-      hospitalAdmin: req.user ? req.user.id : null,
+      hospitalAdmin: tenantId || (req.user ? req.user.id : null),
       createdBy: req.user ? req.user.id : null
     });
 
@@ -483,22 +505,8 @@ exports.createLabTest = async (req, res, next) => {
 // @access  Private (Admin, Lab)
 exports.updateLabTest = async (req, res, next) => {
   try {
+    await ensureScopedLabIndexes();
     const { testCode } = req.body;
-
-    if (testCode) {
-      const formattedCode = testCode.trim().toUpperCase();
-      const duplicate = await LabTest.findOne({
-        testCode: formattedCode,
-        _id: { $ne: req.params.id }
-      });
-      if (duplicate) {
-        return res.status(400).json({
-          success: false,
-          message: `Test code "${formattedCode}" is already in use by another test.`
-        });
-      }
-      req.body.testCode = formattedCode;
-    }
 
     const existingTest = await LabTest.findById(req.params.id);
     if (!existingTest) {
@@ -507,6 +515,22 @@ exports.updateLabTest = async (req, res, next) => {
     const tenantId = getLabTenantId(req.user);
     if (tenantId && existingTest.hospitalAdmin && existingTest.hospitalAdmin.toString() !== tenantId.toString()) {
       return res.status(403).json({ success: false, message: 'Access denied: Lab test belongs to another hospital.' });
+    }
+
+    if (testCode) {
+      const formattedCode = testCode.trim().toUpperCase();
+      const duplicate = await LabTest.findOne({
+        ...(tenantId ? { $or: [{ hospitalAdmin: tenantId }, { createdBy: tenantId }] } : {}),
+        testCode: formattedCode,
+        _id: { $ne: req.params.id }
+      });
+      if (duplicate) {
+        return res.status(400).json({
+          success: false,
+          message: `Test code "${formattedCode}" is already in use by another test in your hospital.`
+        });
+      }
+      req.body.testCode = formattedCode;
     }
 
     const test = await LabTest.findByIdAndUpdate(req.params.id, req.body, {

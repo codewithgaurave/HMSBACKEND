@@ -8,10 +8,10 @@ const {
   updateBranch,
   deleteBranch
 } = require('../controllers/settingController');
-const { protect, authorize } = require('../middleware/authMiddleware');
+const { protect, authorize, optionalProtect } = require('../middleware/authMiddleware');
 
 // Public or authenticated reading of hospital settings
-router.get('/', getHospitalSettings);
+router.get('/', optionalProtect, getHospitalSettings);
 
 // Admin & SuperAdmin update of hospital configurations
 router.put('/', protect, authorize('superadmin', 'admin'), updateHospitalSettings);

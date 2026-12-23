@@ -137,6 +137,25 @@ exports.login = async (req, res, next) => {
       });
     }
 
+    // Multi-tenant SaaS: Enforce parent hospital admin status
+    if (user.hospitalAdmin && !['superadmin', 'admin'].includes(user.role)) {
+      const parentAdmin = await User.findById(user.hospitalAdmin).select('status blockReason').lean();
+      if (parentAdmin && parentAdmin.status === 'blocked') {
+        return res.status(403).json({
+          success: false,
+          message: parentAdmin.blockReason
+            ? `Your hospital account has been suspended by Super Administrator: ${parentAdmin.blockReason}`
+            : 'Your hospital account has been suspended by Super Administrator.'
+        });
+      }
+      if (parentAdmin && parentAdmin.status !== 'active') {
+        return res.status(403).json({
+          success: false,
+          message: 'Your hospital account is currently deactivated.'
+        });
+      }
+    }
+
     // Update lastLogin
     user.lastLogin = Date.now();
     await user.save({ validateBeforeSave: false });
@@ -459,6 +478,22 @@ exports.getNotifications = async (req, res, next) => {
         time: formatRelativeTime(reqItem.updatedAt || reqItem.createdAt),
         type: 'lab',
         unread: reqItem.status === 'Requested' || reqItem.status === 'Sample Collected' || reqItem.status === 'Completed'
+      }));
+    } else if (role === 'radiologist') {
+      const RadiologyOrder = require('../models/RadiologyOrder');
+      const tenantId = req.user.hospitalAdmin || req.user.createdBy;
+      const radOrders = await RadiologyOrder.find(tenantId ? { hospitalAdmin: tenantId } : {})
+        .populate('patient', 'name')
+        .sort({ updatedAt: -1 })
+        .limit(10);
+
+      notifications = radOrders.map((ord) => ({
+        id: ord._id.toString(),
+        title: `Radiology (${ord.modality}): ${ord.status}`,
+        desc: `${ord.scanName || ord.bodyPart} for ${ord.patient?.name || 'Patient'}`,
+        time: formatRelativeTime(ord.updatedAt || ord.createdAt),
+        type: 'radiology',
+        unread: ord.status === 'Requested' || ord.status === 'In Progress'
       }));
     }
 

@@ -131,6 +131,14 @@ exports.getUserById = async (req, res, next) => {
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }
+    if (req.user.role === 'admin' && req.user.id !== user._id.toString()) {
+      const belongsToAdmin =
+        user.hospitalAdmin?.toString() === req.user.id ||
+        user.createdBy?.toString() === req.user.id;
+      if (!belongsToAdmin) {
+        return res.status(403).json({ success: false, message: 'Access denied: User belongs to another hospital.' });
+      }
+    }
 
     let profile = null;
     if (user.role === 'doctor') {
@@ -243,15 +251,15 @@ exports.createUser = async (req, res, next) => {
           }
         }
 
-        if (role === 'lab' || role === 'staff' || role === 'nurse') {
+        if (role === 'lab' || role === 'radiologist' || role === 'staff' || role === 'nurse') {
           if (adminUser.permissions?.canManageStaffs === false) {
             return res.status(403).json({
               success: false,
-              message: 'Permission denied: Super Administrator has restricted your permission to add laboratory or staff accounts.'
+              message: 'Permission denied: Super Administrator has restricted your permission to add laboratory, radiology, or staff accounts.'
             });
           }
           const maxStaffs = adminUser.quotas?.maxStaffs ?? 50;
-          const currentStaffsCount = await User.countDocuments({ role: { $in: ['lab', 'staff', 'nurse'] }, createdBy: adminUser._id });
+          const currentStaffsCount = await User.countDocuments({ role: { $in: ['lab', 'radiologist', 'staff', 'nurse'] }, createdBy: adminUser._id });
           if (maxStaffs > 0 && currentStaffsCount >= maxStaffs) {
             return res.status(403).json({
               success: false,
@@ -318,7 +326,8 @@ exports.createUser = async (req, res, next) => {
       maxBeds: Number(req.body.quotas.maxBeds) >= 0 ? Number(req.body.quotas.maxBeds) : 100,
       maxDepartments: Number(req.body.quotas.maxDepartments) >= 0 ? Number(req.body.quotas.maxDepartments) : 20,
       maxLabs: Number(req.body.quotas.maxLabs) >= 0 ? Number(req.body.quotas.maxLabs) : 50,
-      maxDrivers: Number(req.body.quotas.maxDrivers) >= 0 ? Number(req.body.quotas.maxDrivers) : 5
+      maxDrivers: Number(req.body.quotas.maxDrivers) >= 0 ? Number(req.body.quotas.maxDrivers) : 5,
+      maxAmbulances: Number(req.body.quotas.maxAmbulances) >= 0 ? Number(req.body.quotas.maxAmbulances) : 5
     } : undefined;
 
     const adminPermissions = req.body.permissions ? {
@@ -330,7 +339,8 @@ exports.createUser = async (req, res, next) => {
       canManagePatients: req.body.permissions.canManagePatients !== false,
       canManageAppointments: req.body.permissions.canManageAppointments !== false,
       canManageSettings: req.body.permissions.canManageSettings !== false,
-      canManageDrivers: req.body.permissions.canManageDrivers !== false
+      canManageDrivers: req.body.permissions.canManageDrivers !== false,
+      canManageAmbulances: req.body.permissions.canManageAmbulances !== false
     } : undefined;
 
     let labScopeData = { cleanCategories: [], cleanTestIds: [] };
@@ -522,7 +532,8 @@ exports.updateUser = async (req, res, next) => {
           maxBeds: Number(req.body.quotas.maxBeds) >= 0 ? Number(req.body.quotas.maxBeds) : (user.quotas?.maxBeds ?? 100),
           maxDepartments: Number(req.body.quotas.maxDepartments) >= 0 ? Number(req.body.quotas.maxDepartments) : (user.quotas?.maxDepartments ?? 20),
           maxLabs: Number(req.body.quotas.maxLabs) >= 0 ? Number(req.body.quotas.maxLabs) : (user.quotas?.maxLabs ?? 50),
-          maxDrivers: Number(req.body.quotas.maxDrivers) >= 0 ? Number(req.body.quotas.maxDrivers) : (user.quotas?.maxDrivers ?? 5)
+          maxDrivers: Number(req.body.quotas.maxDrivers) >= 0 ? Number(req.body.quotas.maxDrivers) : (user.quotas?.maxDrivers ?? 5),
+          maxAmbulances: Number(req.body.quotas.maxAmbulances) >= 0 ? Number(req.body.quotas.maxAmbulances) : (user.quotas?.maxAmbulances ?? 5)
         };
       }
       if (req.body.permissions) {
@@ -535,7 +546,8 @@ exports.updateUser = async (req, res, next) => {
           canManagePatients: req.body.permissions.canManagePatients !== false,
           canManageAppointments: req.body.permissions.canManageAppointments !== false,
           canManageSettings: req.body.permissions.canManageSettings !== false,
-          canManageDrivers: req.body.permissions.canManageDrivers !== false
+          canManageDrivers: req.body.permissions.canManageDrivers !== false,
+          canManageAmbulances: req.body.permissions.canManageAmbulances !== false
         };
       }
     }
@@ -598,6 +610,15 @@ exports.adminResetPassword = async (req, res, next) => {
     }
     if (req.user.role === 'admin' && user.role === 'superadmin') {
       return res.status(403).json({ success: false, message: 'Admin cannot reset password for Superadmin.' });
+    }
+    if (req.user.role === 'admin') {
+      const belongsToAdmin =
+        user._id.toString() === req.user.id ||
+        user.hospitalAdmin?.toString() === req.user.id ||
+        user.createdBy?.toString() === req.user.id;
+      if (!belongsToAdmin) {
+        return res.status(403).json({ success: false, message: 'Access denied: User belongs to another hospital.' });
+      }
     }
 
     user.password = newPassword;
@@ -827,6 +848,14 @@ exports.deleteUser = async (req, res, next) => {
     if (req.user.role === 'admin' && user.role === 'superadmin') {
       return res.status(403).json({ success: false, message: 'Admin cannot delete Superadmin accounts.' });
     }
+    if (req.user.role === 'admin') {
+      const belongsToAdmin =
+        user.hospitalAdmin?.toString() === req.user.id ||
+        user.createdBy?.toString() === req.user.id;
+      if (!belongsToAdmin) {
+        return res.status(403).json({ success: false, message: 'Access denied: User belongs to another hospital.' });
+      }
+    }
 
     if (user._id.toString() === req.user.id.toString()) {
       return res.status(400).json({ success: false, message: 'Admin cannot delete their own account.' });
@@ -973,12 +1002,14 @@ exports.getAdminOverview = async (req, res, next) => {
     const Bed = require('../models/Bed');
     const Department = require('../models/Department');
     const LabTest = require('../models/LabTest');
+    const Ambulance = require('../models/Ambulance');
 
     // Aggregate real-time counts created specifically by this admin
     const [
       doctorsCount,
       staffsCount,
       driversCount,
+      ambulancesCount,
       patientsCount,
       departmentsCount,
       bedsCount,
@@ -986,8 +1017,9 @@ exports.getAdminOverview = async (req, res, next) => {
       recentAuditLogs
     ] = await Promise.all([
       User.countDocuments({ role: 'doctor', createdBy: admin._id }),
-      User.countDocuments({ role: { $in: ['lab', 'staff', 'receptionist', 'nurse'] }, createdBy: admin._id }),
+      User.countDocuments({ role: { $in: ['lab', 'radiologist', 'staff', 'receptionist', 'nurse'] }, createdBy: admin._id }),
       User.countDocuments({ role: 'driver', createdBy: admin._id }),
+      Ambulance.countDocuments({ hospitalAdmin: admin._id }),
       User.countDocuments({ role: 'patient', createdBy: admin._id }),
       Department.countDocuments({ createdBy: admin._id }),
       Bed.countDocuments({ createdBy: admin._id }),
@@ -1001,7 +1033,8 @@ exports.getAdminOverview = async (req, res, next) => {
       maxBeds: 100,
       maxDepartments: 20,
       maxLabs: 50,
-      maxDrivers: 5
+      maxDrivers: 5,
+      maxAmbulances: 5
     };
 
     const permissions = admin.permissions || {
@@ -1013,7 +1046,8 @@ exports.getAdminOverview = async (req, res, next) => {
       canManagePatients: true,
       canManageAppointments: true,
       canManageSettings: true,
-      canManageDrivers: true
+      canManageDrivers: true,
+      canManageAmbulances: true
     };
 
     res.status(200).json({
@@ -1035,6 +1069,7 @@ exports.getAdminOverview = async (req, res, next) => {
         doctors: { current: doctorsCount, max: quotas.maxDoctors },
         staffs: { current: staffsCount, max: quotas.maxStaffs },
         drivers: { current: driversCount, max: quotas.maxDrivers ?? 5 },
+        ambulances: { current: ambulancesCount, max: quotas.maxAmbulances ?? 5 },
         beds: { current: bedsCount, max: quotas.maxBeds },
         departments: { current: departmentsCount, max: quotas.maxDepartments },
         labs: { current: labsCount, max: quotas.maxLabs },

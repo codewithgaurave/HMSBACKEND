@@ -21,8 +21,8 @@ exports.getAllPatients = async (req, res, next) => {
 
     const userQuery = { role: 'patient' };
 
-    // Multi-tenant SaaS: If requested by Admin or Staff, only return patients belonging to their hospital
-    if (req.user && (req.user.role === 'admin' || req.user.role === 'staff')) {
+    // Multi-tenant SaaS: If requested by Admin, Staff, or Lab, only return patients belonging to their hospital
+    if (req.user && ['admin', 'staff', 'lab'].includes(req.user.role)) {
       const tenantId = req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy);
       if (!tenantId) {
         return res.status(403).json({ success: false, message: 'Hospital tenant could not be determined.' });

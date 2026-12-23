@@ -4,11 +4,17 @@ const User = require('../models/User');
 const Appointment = require('../models/Appointment');
 const DoctorProfile = require('../models/DoctorProfile');
 const LabRequest = require('../models/LabRequest');
+const RadiologyOrder = require('../models/RadiologyOrder');
+const BloodUnit = require('../models/BloodUnit');
 const BedAllocationHistory = require('../models/BedAllocationHistory');
+const SurgerySchedule = require('../models/SurgerySchedule');
+const AmbulanceTrip = require('../models/AmbulanceTrip');
+const InsuranceClaim = require('../models/InsuranceClaim');
 const AuditLog = require('../models/AuditLog');
 const mongoose = require('mongoose');
 
 const getTenantAdminId = (user) => (user.role === 'admin' ? user.id : user.hospitalAdmin || user.createdBy || null);
+const escapeRegex = (value = '') => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const roundCurrency = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 const isValidCurrency = (value) => {
   if (!Number.isFinite(value) || value < 0) return false;
@@ -32,7 +38,7 @@ const createLedgerEntry = async ({ tenantId, createdBy, type, category, amount, 
 
 exports.getInvoices = async (req, res, next) => {
   try {
-    const { category, status, search, page = 1, limit = 50 } = req.query;
+    const { category, status, search, patientId, page = 1, limit = 50 } = req.query;
     const query = {};
 
     if (req.user.role === 'admin' || req.user.role === 'staff') {
@@ -44,10 +50,13 @@ exports.getInvoices = async (req, res, next) => {
     } else if (req.user.role === 'patient') {
       query.patient = req.user.id;
     }
-    if (req.user.role === 'doctor' || req.user.role === 'lab') {
+    if (req.user.role === 'doctor' || req.user.role === 'lab' || req.user.role === 'radiologist') {
       return res.status(403).json({ success: false, message: 'Billing records are not available to this role.' });
     }
 
+    if (patientId && mongoose.isValidObjectId(patientId) && req.user.role !== 'patient') {
+      query.patient = patientId;
+    }
     if (category && category !== 'All') query.category = category;
     if (status && status !== 'All') query.status = status;
     if (search) {
@@ -62,6 +71,7 @@ exports.getInvoices = async (req, res, next) => {
     const total = await Invoice.countDocuments(query);
     const invoices = await Invoice.find(query)
       .populate('patient', 'name email phone')
+      .populate('createdBy', 'name role')
       .sort({ createdAt: -1 })
       .skip((pageNumber - 1) * pageSize)
       .limit(pageSize);
@@ -101,7 +111,7 @@ exports.getPatientCharges = async (req, res, next) => {
 
     const scope = tenantId ? { patient: patientId, hospitalAdmin: tenantId } : { patient: patientId };
 
-    const [appointments, labRequests, bedHistories, existingInvoices] = await Promise.all([
+    const [appointments, labRequests, radiologyOrders, bloodUnits, bedHistories, surgeries, ambulanceTrips, insuranceClaims, existingInvoices] = await Promise.all([
       Appointment.find({ ...scope, status: { $nin: ['Cancelled', 'Rejected'] } })
         .populate('doctor', 'name')
         .sort({ appointmentDate: -1 })
@@ -110,7 +120,37 @@ exports.getPatientCharges = async (req, res, next) => {
         .populate('labTest', 'testName testCode price category')
         .sort({ createdAt: -1 })
         .lean(),
+      RadiologyOrder.find({ ...scope, status: { $ne: 'Cancelled' } })
+        .populate('radiologyTest', 'scanName scanCode price')
+        .sort({ createdAt: -1 })
+        .lean(),
+      BloodUnit.find({
+        issuedToPatient: patientId,
+        ...(tenantId ? { hospitalAdmin: tenantId } : {}),
+        status: 'Issued'
+      })
+        .sort({ issuedAt: -1, createdAt: -1 })
+        .lean(),
       BedAllocationHistory.find(scope).sort({ checkInTime: -1 }).lean(),
+      SurgerySchedule.find({ ...scope, status: { $ne: 'Cancelled' } })
+        .sort({ scheduledDate: -1 })
+        .lean(),
+      AmbulanceTrip.find({
+        ...(tenantId ? { hospitalAdmin: tenantId } : {}),
+        $or: [
+          { patient: patientId },
+          ...(patient.name ? [{ patient: null, patientName: new RegExp(`^${escapeRegex(patient.name.trim())}$`, 'i') }] : [])
+        ]
+      })
+        .sort({ createdAt: -1 })
+        .lean(),
+      InsuranceClaim.find({
+        ...scope,
+        status: { $in: ['Submitted', 'Under Review', 'Approved', 'Settled'] }
+      })
+        .select('claimNumber providerName tpaName policyNumber claimType claimAmount approvedAmount status invoice invoiceNumber settledWithBilling')
+        .sort({ createdAt: -1 })
+        .lean(),
       Invoice.find({ ...scope, status: { $ne: 'Refunded' } }).select('billedItems invoiceNumber').lean()
     ]);
 
@@ -136,10 +176,11 @@ exports.getPatientCharges = async (req, res, next) => {
       const fee = roundCurrency(docId ? feeMap[docId] || 0 : 0);
       if (fee > 0) {
         const sourceId = appt._id.toString();
+        const docName = String(appt.doctor?.name || 'Physician').replace(/^Dr\.?\s+/i, '');
         charges.push({
           kind: 'OPD',
           sourceId,
-          label: `OPD Consultation — Dr. ${appt.doctor?.name || 'Physician'} (${new Date(appt.appointmentDate).toLocaleDateString('en-IN')})`,
+          label: `OPD Consultation — Dr. ${docName} (${new Date(appt.appointmentDate).toLocaleDateString('en-IN')})`,
           date: appt.appointmentDate,
           amount: fee,
           alreadyBilled: billedSourceMap.has(sourceId),
@@ -158,6 +199,39 @@ exports.getPatientCharges = async (req, res, next) => {
           label: `Lab Test: ${lr.labTest?.testName || 'Diagnostic Test'} (${lr.labTest?.testCode || 'LAB'})`,
           date: lr.createdAt,
           amount: price,
+          alreadyBilled: billedSourceMap.has(sourceId),
+          invoiceNumber: billedSourceMap.get(sourceId) || null
+        });
+      }
+    });
+
+    radiologyOrders.forEach((ro) => {
+      const price = roundCurrency(Number(ro.price > 0 ? ro.price : ro.radiologyTest?.price || 0));
+      if (price > 0) {
+        const sourceId = ro._id.toString();
+        const scanTitle = ro.scanName || ro.radiologyTest?.scanName || ro.modality;
+        charges.push({
+          kind: 'Radiology',
+          sourceId,
+          label: `Radiology (${ro.modality}): ${scanTitle} — ${ro.bodyPart} (${ro.orderNumber})`,
+          date: ro.createdAt,
+          amount: price,
+          alreadyBilled: billedSourceMap.has(sourceId),
+          invoiceNumber: billedSourceMap.get(sourceId) || null
+        });
+      }
+    });
+
+    bloodUnits.forEach((bu) => {
+      const totalUnitCharge = roundCurrency(Number(bu.price || 0) * Math.max(1, Number(bu.units || 1)));
+      if (totalUnitCharge > 0) {
+        const sourceId = bu._id.toString();
+        charges.push({
+          kind: 'Blood Bank',
+          sourceId,
+          label: `Blood Bank (${bu.bloodGroup} ${bu.componentType}): ${bu.bagNumber}${bu.units > 1 ? ` × ${bu.units} units` : ''}`,
+          date: bu.issuedAt || bu.updatedAt || bu.createdAt,
+          amount: totalUnitCharge,
           alreadyBilled: billedSourceMap.has(sourceId),
           invoiceNumber: billedSourceMap.get(sourceId) || null
         });
@@ -186,6 +260,34 @@ exports.getPatientCharges = async (req, res, next) => {
       }
     });
 
+    surgeries.forEach((ot) => {
+      const sourceId = ot._id.toString();
+      charges.push({
+        kind: 'OT',
+        sourceId,
+        label: `OT Surgery: ${ot.surgeryName} (${ot.otRoom} • ${ot.anesthesiaType || 'General'})`,
+        date: ot.scheduledDate,
+        amount: roundCurrency(Number(ot.fee || 0)),
+        editableAmount: true,
+        alreadyBilled: billedSourceMap.has(sourceId),
+        invoiceNumber: billedSourceMap.get(sourceId) || null
+      });
+    });
+
+    ambulanceTrips.forEach((trip) => {
+      const sourceId = trip._id.toString();
+      charges.push({
+        kind: 'Ambulance',
+        sourceId,
+        label: `Ambulance (${trip.vehicleNumber}): ${trip.pickupLocation} → ${trip.dropLocation || 'Hospital ER'} (${trip.tripCode})`,
+        date: trip.createdAt,
+        amount: roundCurrency(Number(trip.fare || 0)),
+        editableAmount: true,
+        alreadyBilled: billedSourceMap.has(sourceId),
+        invoiceNumber: billedSourceMap.get(sourceId) || null
+      });
+    });
+
     const unbilledTotal = roundCurrency(
       charges.filter((c) => !c.alreadyBilled).reduce((sum, c) => sum + c.amount, 0)
     );
@@ -197,6 +299,7 @@ exports.getPatientCharges = async (req, res, next) => {
       success: true,
       patient,
       charges,
+      insuranceClaims,
       unbilledTotal,
       alreadyBilledTotal
     });
@@ -207,7 +310,7 @@ exports.getPatientCharges = async (req, res, next) => {
 
 exports.createInvoice = async (req, res, next) => {
   try {
-    const { patientId, category, description, amount, paidAmount, paymentMethod, billedItems } = req.body;
+    const { patientId, category, description, amount, paidAmount, paymentMethod, billedItems, insuranceClaimId } = req.body;
     if (!patientId || !mongoose.isValidObjectId(patientId)) {
       return res.status(400).json({ success: false, message: 'A valid patient is required.' });
     }
@@ -226,7 +329,7 @@ exports.createInvoice = async (req, res, next) => {
     if (!isValidCurrency(paid) || paid < 0 || paid > total) {
       return res.status(400).json({ success: false, message: 'Paid amount cannot be negative or greater than the invoice amount.' });
     }
-    const allowedCategories = ['OPD', 'IPD', 'Lab', 'Radiology', 'OT', 'Consolidated', 'Other'];
+    const allowedCategories = ['OPD', 'IPD', 'Lab', 'Radiology', 'Blood Bank', 'OT', 'Ambulance', 'Consolidated', 'Other'];
     if (category && !allowedCategories.includes(category)) {
       return res.status(400).json({ success: false, message: 'Invalid billing category.' });
     }
@@ -258,18 +361,72 @@ exports.createInvoice = async (req, res, next) => {
       duplicate = await Invoice.exists({ hospitalAdmin: tenantId, invoiceNumber });
     } while (duplicate);
 
-    const status = paid >= total ? 'Paid' : paid > 0 ? 'Partial' : 'Pending';
-
     const cleanBilledItems = Array.isArray(billedItems)
       ? billedItems
           .filter((item) => item && item.label && Number(item.amount) > 0)
           .map((item) => ({
-            kind: ['OPD', 'IPD', 'Lab', 'Radiology', 'OT', 'Other'].includes(item.kind) ? item.kind : 'Other',
+            kind: ['OPD', 'IPD', 'Lab', 'Radiology', 'Blood Bank', 'OT', 'Ambulance', 'Other'].includes(item.kind) ? item.kind : 'Other',
             sourceId: item.sourceId && mongoose.isValidObjectId(item.sourceId) ? item.sourceId : null,
             label: String(item.label).trim().slice(0, 200),
             amount: roundCurrency(Number(item.amount))
           }))
       : [];
+
+    const actor = await User.findById(req.user.id).select('name role').lean();
+    const actorName = actor?.name || req.user.name || 'Hospital Staff';
+    const actorRole = actor?.role || req.user.role || 'admin';
+
+    let approvedClaimToApply = null;
+    let appliedInsuranceAmount = 0;
+    if (insuranceClaimId) {
+      if (!mongoose.isValidObjectId(insuranceClaimId)) {
+        return res.status(400).json({ success: false, message: 'Invalid insurance claim selected.' });
+      }
+      approvedClaimToApply = await InsuranceClaim.findOne({
+        _id: insuranceClaimId,
+        patient: patientId,
+        hospitalAdmin: tenantId,
+        status: 'Approved',
+        settledWithBilling: false
+      });
+      if (!approvedClaimToApply || Number(approvedClaimToApply.approvedAmount || 0) <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Selected insurance claim is not eligible (must be Approved and unsettled).'
+        });
+      }
+      const remainingAfterCash = roundCurrency(Math.max(0, roundCurrency(total) - roundCurrency(paid)));
+      appliedInsuranceAmount = roundCurrency(Math.min(Number(approvedClaimToApply.approvedAmount), remainingAfterCash));
+    }
+
+    const totalPaid = roundCurrency(roundCurrency(paid) + appliedInsuranceAmount);
+    const status = totalPaid >= total ? 'Paid' : totalPaid > 0 ? 'Partial' : 'Pending';
+
+    const initialTransactions = [];
+    if (paid > 0) {
+      initialTransactions.push({
+        type: 'Payment',
+        amount: roundCurrency(paid),
+        paymentMethod: paymentMethod || 'Cash',
+        reference: '',
+        note: 'Initial invoice payment',
+        performedBy: req.user.id,
+        performedByName: actorName,
+        performedByRole: actorRole
+      });
+    }
+    if (appliedInsuranceAmount > 0 && approvedClaimToApply) {
+      initialTransactions.push({
+        type: 'Payment',
+        amount: appliedInsuranceAmount,
+        paymentMethod: 'Insurance',
+        reference: approvedClaimToApply.claimNumber,
+        note: `Cashless TPA Settlement (${approvedClaimToApply.providerName})`,
+        performedBy: req.user.id,
+        performedByName: actorName,
+        performedByRole: actorRole
+      });
+    }
 
     const invoice = await Invoice.create({
       invoiceNumber,
@@ -278,20 +435,37 @@ exports.createInvoice = async (req, res, next) => {
       description: description.trim(),
       billedItems: cleanBilledItems,
       amount: roundCurrency(total),
-      paidAmount: roundCurrency(paid),
-      paymentMethod: paymentMethod || 'Cash',
+      paidAmount: totalPaid,
+      paymentMethod: appliedInsuranceAmount > 0 ? 'Insurance' : (paymentMethod || 'Cash'),
       status,
       hospitalAdmin: tenantId,
       createdBy: req.user.id,
-      transactions: paid > 0 ? [{
-        type: 'Payment',
-        amount: paid,
-        paymentMethod: paymentMethod || 'Cash',
-        reference: '',
-        note: 'Initial invoice payment',
-        performedBy: req.user.id
-      }] : []
+      createdByName: actorName,
+      createdByRole: actorRole,
+      transactions: initialTransactions
     });
+
+    if (approvedClaimToApply) {
+      approvedClaimToApply.invoice = invoice._id;
+      approvedClaimToApply.invoiceNumber = invoice.invoiceNumber;
+      if (appliedInsuranceAmount > 0) {
+        approvedClaimToApply.status = 'Settled';
+        approvedClaimToApply.settledWithBilling = true;
+        approvedClaimToApply.settledAt = new Date();
+      }
+      await approvedClaimToApply.save();
+    }
+
+    // Save back billed OT fee / Ambulance fare so source records reflect the entered charge
+    await Promise.all(
+      cleanBilledItems
+        .filter((item) => item.sourceId && (item.kind === 'OT' || item.kind === 'Ambulance'))
+        .map((item) =>
+          item.kind === 'OT'
+            ? SurgerySchedule.updateOne({ _id: item.sourceId, hospitalAdmin: tenantId }, { $set: { fee: item.amount } })
+            : AmbulanceTrip.updateOne({ _id: item.sourceId, hospitalAdmin: tenantId }, { $set: { fare: item.amount, patient: patientId } })
+        )
+    );
 
     if (paid > 0) {
       await createLedgerEntry({
@@ -299,9 +473,20 @@ exports.createInvoice = async (req, res, next) => {
         createdBy: req.user.id,
         type: 'Income',
         category: `Billing - ${invoice.category}`,
-        amount: paid,
+        amount: roundCurrency(paid),
         paymentMode: paymentMethod || 'Cash',
         description: `Initial payment for ${invoice.invoiceNumber}`
+      });
+    }
+    if (appliedInsuranceAmount > 0 && approvedClaimToApply) {
+      await createLedgerEntry({
+        tenantId,
+        createdBy: req.user.id,
+        type: 'Income',
+        category: `Billing - ${invoice.category}`,
+        amount: appliedInsuranceAmount,
+        paymentMode: 'Insurance',
+        description: `Cashless TPA Settlement (${approvedClaimToApply.claimNumber}) for ${invoice.invoiceNumber}`
       });
     }
 
@@ -398,6 +583,7 @@ exports.recordPayment = async (req, res, next) => {
     if (!allowedMethods.includes(paymentMethod)) {
       return res.status(400).json({ success: false, message: 'Invalid payment method.' });
     }
+    const actor = await User.findById(req.user.id).select('name role').lean();
     const roundedPayment = roundCurrency(paymentAmount);
     const transaction = {
       type: 'Payment',
@@ -405,7 +591,9 @@ exports.recordPayment = async (req, res, next) => {
       paymentMethod,
       reference: typeof reference === 'string' ? reference.trim().slice(0, 100) : '',
       note: typeof note === 'string' ? note.trim().slice(0, 300) : '',
-      performedBy: req.user.id
+      performedBy: req.user.id,
+      performedByName: actor?.name || 'Hospital Staff',
+      performedByRole: actor?.role || req.user.role || 'admin'
     };
 
     const updated = await Invoice.findOneAndUpdate(
@@ -493,6 +681,7 @@ exports.refundInvoice = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Refund reason is required.' });
     }
 
+    const actor = await User.findById(req.user.id).select('name role').lean();
     const roundedRefund = roundCurrency(refundAmount);
     const transaction = {
       type: 'Refund',
@@ -500,7 +689,9 @@ exports.refundInvoice = async (req, res, next) => {
       paymentMethod,
       reference: typeof reference === 'string' ? reference.trim().slice(0, 100) : '',
       note: reason.trim().slice(0, 300),
-      performedBy: req.user.id
+      performedBy: req.user.id,
+      performedByName: actor?.name || 'Hospital Staff',
+      performedByRole: actor?.role || req.user.role || 'admin'
     };
 
     const updated = await Invoice.findOneAndUpdate(

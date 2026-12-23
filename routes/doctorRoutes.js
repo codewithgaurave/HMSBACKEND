@@ -19,7 +19,7 @@ router.get('/patients/:patientId', protect, authorize('doctor', 'superadmin', 'a
 
 // Public / Protected: uses optionalProtect so logged-in Admin only gets their own doctors!
 router.get('/', optionalProtect, getAllDoctors);
-router.get('/:id', getDoctorById);
+router.get('/:id', optionalProtect, getDoctorById);
 router.get('/:id/available-slots', getDoctorAvailableSlots);
 
 // Protected routes to update and delete doctor profile

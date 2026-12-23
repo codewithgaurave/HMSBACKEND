@@ -29,6 +29,10 @@ const insuranceClaimSchema = new mongoose.Schema(
       enum: ['Submitted', 'Under Review', 'Approved', 'Rejected', 'Settled'],
       default: 'Submitted'
     },
+    invoice: { type: mongoose.Schema.Types.ObjectId, ref: 'Invoice', default: null },
+    invoiceNumber: { type: String, trim: true, default: '' },
+    settledWithBilling: { type: Boolean, default: false },
+    settledAt: { type: Date, default: null },
     remarks: { type: String, trim: true, default: '' },
     hospitalAdmin: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true }

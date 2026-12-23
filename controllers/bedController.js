@@ -179,6 +179,7 @@ exports.getBeds = async (req, res, next) => {
     const beds = await Bed.find(query)
       .populate('department', 'name code location')
       .populate('currentPatient', 'name email phone')
+      .populate('attendingDoctor', 'name email')
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(Number(limit));

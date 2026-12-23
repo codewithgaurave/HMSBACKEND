@@ -18,25 +18,57 @@ const ensureSettingsPermission = (req, res) => {
 // @access  Public / Protected
 exports.getHospitalSettings = async (req, res, next) => {
   try {
-    let settings = await HospitalSetting.findOne().sort({ updatedAt: -1 });
+    const tenantId = req.user
+      ? (req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy || null))
+      : null;
 
-    if (!settings) {
-      settings = await HospitalSetting.create({
-        hospitalName: process.env.HOSPITAL_NAME || 'Hospital Management System',
-        contactNumber: '+91 800-467-7482',
-        emergencyContact: '+91 800-467-9999',
-        email: 'contact@hospitalmanagement.com',
-        address: '742 Healthcare Boulevard, Medical Enclave, New Delhi, 110001',
-        timezone: process.env.HOSPITAL_TIMEZONE || 'Asia/Kolkata',
-        appointmentSettings: {
-          slotDurationMinutes: 30,
-          maxAppointmentsPerDay: 50,
-          workingHoursStart: '09:00',
-          workingHoursEnd: '18:00',
-          advanceBookingDays: 30,
-          allowPatientCancellation: true
-        }
-      });
+    let settings = null;
+    if (tenantId) {
+      settings = await HospitalSetting.findOne({ hospitalAdmin: tenantId }).sort({ updatedAt: -1 });
+      if (!settings) {
+        const User = require('../models/User');
+        const adminUser = await User.findById(tenantId).select('name email phone').lean();
+        settings = await HospitalSetting.create({
+          hospitalAdmin: tenantId,
+          hospitalName: adminUser?.name ? `${adminUser.name} Hospital` : (process.env.HOSPITAL_NAME || 'Hospital Management System'),
+          contactNumber: adminUser?.phone || '+91 800-467-7482',
+          emergencyContact: '+91 800-467-9999',
+          email: adminUser?.email || 'contact@hospitalmanagement.com',
+          address: '742 Healthcare Boulevard, Medical Enclave, New Delhi, 110001',
+          timezone: process.env.HOSPITAL_TIMEZONE || 'Asia/Kolkata',
+          appointmentSettings: {
+            slotDurationMinutes: 30,
+            maxAppointmentsPerDay: 50,
+            workingHoursStart: '09:00',
+            workingHoursEnd: '18:00',
+            advanceBookingDays: 30,
+            allowPatientCancellation: true
+          }
+        });
+      }
+    } else {
+      settings = await HospitalSetting.findOne({ hospitalAdmin: null }).sort({ updatedAt: -1 })
+        || await HospitalSetting.findOne().sort({ updatedAt: -1 });
+
+      if (!settings) {
+        settings = await HospitalSetting.create({
+          hospitalAdmin: null,
+          hospitalName: process.env.HOSPITAL_NAME || 'Hospital Management System',
+          contactNumber: '+91 800-467-7482',
+          emergencyContact: '+91 800-467-9999',
+          email: 'contact@hospitalmanagement.com',
+          address: '742 Healthcare Boulevard, Medical Enclave, New Delhi, 110001',
+          timezone: process.env.HOSPITAL_TIMEZONE || 'Asia/Kolkata',
+          appointmentSettings: {
+            slotDurationMinutes: 30,
+            maxAppointmentsPerDay: 50,
+            workingHoursStart: '09:00',
+            workingHoursEnd: '18:00',
+            advanceBookingDays: 30,
+            allowPatientCancellation: true
+          }
+        });
+      }
     }
 
     res.status(200).json({
@@ -72,10 +104,16 @@ exports.updateHospitalSettings = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Please provide a valid hospital email address.' });
     }
 
-    let settings = await HospitalSetting.findOne().sort({ updatedAt: -1 });
+    const tenantId = req.user.role === 'admin'
+      ? req.user.id
+      : (req.user.hospitalAdmin || req.user.createdBy || null);
+
+    let settings = tenantId
+      ? await HospitalSetting.findOne({ hospitalAdmin: tenantId }).sort({ updatedAt: -1 })
+      : await HospitalSetting.findOne({ hospitalAdmin: null }).sort({ updatedAt: -1 });
 
     if (!settings) {
-      settings = new HospitalSetting({});
+      settings = new HospitalSetting({ hospitalAdmin: tenantId || null });
     }
 
     if (hospitalName) settings.hospitalName = hospitalName.trim();

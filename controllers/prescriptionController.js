@@ -3,6 +3,7 @@ const Appointment = require('../models/Appointment');
 const AuditLog = require('../models/AuditLog');
 const PatientProfile = require('../models/PatientProfile');
 const DoctorProfile = require('../models/DoctorProfile');
+const User = require('../models/User');
 
 const computeAgeYears = (dob) => {
   if (!dob) return null;
@@ -121,6 +122,18 @@ exports.createPrescription = async (req, res, next) => {
       }
     }
 
+    const tenantId = req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy || null);
+    if (tenantId) {
+      const validPatient = await User.findOne({
+        _id: patientId,
+        role: 'patient',
+        $or: [{ hospitalAdmin: tenantId }, { createdBy: tenantId }]
+      }).select('_id');
+      if (!validPatient) {
+        return res.status(403).json({ success: false, message: 'Access denied: Patient belongs to another hospital.' });
+      }
+    }
+
     const prescription = await Prescription.create({
       patient: patientId,
       doctor: req.user.id,
@@ -129,7 +142,8 @@ exports.createPrescription = async (req, res, next) => {
       symptoms: symptoms || '',
       medications,
       clinicalAdvice: clinicalAdvice || '',
-      followUpDate: followUpDate || null
+      followUpDate: followUpDate || null,
+      hospitalAdmin: tenantId
     });
 
     await AuditLog.create({
@@ -186,6 +200,14 @@ exports.getPrescriptions = async (req, res, next) => {
         query.doctor = req.user.id;
       }
     } else if (req.user.role === 'admin') {
+      const tenantPatientIds = await User.find({
+        role: 'patient',
+        $or: [{ hospitalAdmin: req.user.id }, { createdBy: req.user.id }]
+      }).distinct('_id');
+      query.$or = [
+        { hospitalAdmin: req.user.id },
+        { hospitalAdmin: null, patient: { $in: tenantPatientIds } }
+      ];
       if (patientId) query.patient = patientId;
       if (doctorId) query.doctor = doctorId;
     }
@@ -242,6 +264,22 @@ exports.getPrescriptionById = async (req, res, next) => {
           patient: prescription.patient._id
         });
         if (!hasRelationship) {
+          return res.status(403).json({ success: false, message: 'Unauthorized access to prescription.' });
+        }
+      }
+    }
+
+    if (req.user.role === 'admin') {
+      if (prescription.hospitalAdmin) {
+        if (prescription.hospitalAdmin.toString() !== req.user.id) {
+          return res.status(403).json({ success: false, message: 'Unauthorized access to prescription.' });
+        }
+      } else {
+        const patientInHospital = await User.exists({
+          _id: prescription.patient._id,
+          $or: [{ hospitalAdmin: req.user.id }, { createdBy: req.user.id }]
+        });
+        if (!patientInHospital) {
           return res.status(403).json({ success: false, message: 'Unauthorized access to prescription.' });
         }
       }

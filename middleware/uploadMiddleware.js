@@ -109,7 +109,31 @@ const uploadPatientDoc = multer({
   fileFilter: patientDocFileFilter
 });
 
+// Radiology Scan / Report Upload Storage (X-Ray / MRI / CT / Ultrasound images & PDFs)
+const radiologyUploadDir = path.join(__dirname, '../uploads/radiology-reports');
+if (!fs.existsSync(radiologyUploadDir)) {
+  fs.mkdirSync(radiologyUploadDir, { recursive: true });
+}
+
+const radiologyStorage = multer.diskStorage({
+  destination: function (req, file, cb) {
+    cb(null, radiologyUploadDir);
+  },
+  filename: function (req, file, cb) {
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
+    const ext = path.extname(file.originalname);
+    cb(null, `radiology-report-${uniqueSuffix}${ext}`);
+  }
+});
+
+const uploadRadiologyReport = multer({
+  storage: radiologyStorage,
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB max
+  fileFilter: patientDocFileFilter
+});
+
 module.exports = upload;
 module.exports.uploadAvatar = uploadAvatar;
 module.exports.uploadPatientDoc = uploadPatientDoc;
+module.exports.uploadRadiologyReport = uploadRadiologyReport;
 

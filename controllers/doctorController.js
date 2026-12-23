@@ -89,12 +89,14 @@ exports.getAllDoctors = async (req, res, next) => {
       } else if (req.user.role === 'admin' && status && status !== 'All' && status !== 'all') {
         if (dp.user.status !== status) return false;
       }
-      if (req.user && (req.user.role === 'admin' || req.user.role === 'staff')) {
+      if (req.user && req.user.role !== 'superadmin') {
         const tenantId = req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy);
-        const adminIdStr = tenantId ? tenantId.toString() : '';
-        const hospStr = dp.user.hospitalAdmin ? dp.user.hospitalAdmin.toString() : '';
-        const createdStr = dp.user.createdBy ? dp.user.createdBy.toString() : '';
-        return adminIdStr && (hospStr === adminIdStr || createdStr === adminIdStr);
+        if (tenantId) {
+          const adminIdStr = tenantId.toString();
+          const hospStr = dp.user.hospitalAdmin ? dp.user.hospitalAdmin.toString() : '';
+          const createdStr = dp.user.createdBy ? dp.user.createdBy.toString() : '';
+          return hospStr === adminIdStr || createdStr === adminIdStr;
+        }
       }
       return true;
     });
@@ -160,7 +162,7 @@ exports.getDoctorById = async (req, res, next) => {
   try {
     let profile = await DoctorProfile.findOne({
       $or: [{ _id: req.params.id }, { user: req.params.id }]
-    }).populate('user', 'name email phone avatar status');
+    }).populate('user', 'name email phone avatar status hospitalAdmin createdBy');
 
     if (!profile) {
       return res.status(404).json({ success: false, message: 'Doctor profile not found.' });
@@ -168,12 +170,15 @@ exports.getDoctorById = async (req, res, next) => {
     const canViewInactive =
       (req.user && ['admin', 'superadmin'].includes(req.user.role)) ||
       (req.user && req.user.role === 'doctor' && profile.user?._id?.toString() === req.user.id);
-    if (
-      req.user?.role === 'admin' &&
-      profile.user?.hospitalAdmin?.toString() !== req.user.id &&
-      profile.user?.createdBy?.toString() !== req.user.id
-    ) {
-      return res.status(403).json({ success: false, message: 'Access denied: Doctor belongs to another hospital.' });
+    if (req.user && req.user.role !== 'superadmin') {
+      const tenantId = req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy);
+      if (
+        tenantId &&
+        profile.user?.hospitalAdmin?.toString() !== tenantId.toString() &&
+        profile.user?.createdBy?.toString() !== tenantId.toString()
+      ) {
+        return res.status(403).json({ success: false, message: 'Access denied: Doctor belongs to another hospital.' });
+      }
     }
     if (profile.user?.status !== 'active' && !canViewInactive) {
       return res.status(404).json({ success: false, message: 'Doctor profile not found.' });
@@ -221,6 +226,13 @@ exports.updateDoctorProfile = async (req, res, next) => {
     const user = await User.findById(profile.user);
     if (!user) {
       return res.status(404).json({ success: false, message: 'Doctor user not found.' });
+    }
+    if (
+      req.user.role === 'admin' &&
+      user.hospitalAdmin?.toString() !== req.user.id &&
+      user.createdBy?.toString() !== req.user.id
+    ) {
+      return res.status(403).json({ success: false, message: 'Access denied: Doctor belongs to another hospital.' });
     }
 
     const {
@@ -1053,6 +1065,14 @@ exports.deleteDoctor = async (req, res, next) => {
 
     if (!user && !profile) {
       return res.status(404).json({ success: false, message: 'Doctor record not found.' });
+    }
+    if (
+      req.user.role === 'admin' &&
+      user &&
+      user.hospitalAdmin?.toString() !== req.user.id &&
+      user.createdBy?.toString() !== req.user.id
+    ) {
+      return res.status(403).json({ success: false, message: 'Access denied: Doctor belongs to another hospital.' });
     }
 
     if (profile) {

@@ -57,17 +57,26 @@ const DEFAULT_DEPARTMENTS = [
   }
 ];
 
-// Seed default departments if database is empty
-const ensureDefaultDepartments = async () => {
+let legacyDeptIndexesDropped = false;
+const ensureScopedDeptIndexes = async () => {
+  if (legacyDeptIndexesDropped) return;
+  legacyDeptIndexesDropped = true;
   try {
-    const count = await Department.countDocuments();
-    if (count === 0) {
-      await Department.insertMany(DEFAULT_DEPARTMENTS);
-      console.log('Seeded default hospital departments successfully.');
+    const indexes = await Department.collection.indexes();
+    for (const idx of indexes) {
+      if ((idx.name === 'name_1' || idx.name === 'code_1') && idx.unique) {
+        await Department.collection.dropIndex(idx.name).catch(() => {});
+      }
     }
-  } catch (err) {
-    console.error('Error auto-seeding departments:', err);
+    await Department.syncIndexes().catch(() => {});
+  } catch {
+    // Ignore index inspection errors if collection doesn't exist yet
   }
+};
+
+const getDeptTenantId = (user) => {
+  if (!user || user.role === 'superadmin') return null;
+  return user.role === 'admin' ? user.id : (user.hospitalAdmin || user.createdBy || null);
 };
 
 // @desc    Get all hospital departments with optional filtering, search, and pagination
@@ -75,21 +84,20 @@ const ensureDefaultDepartments = async () => {
 // @access  Private
 exports.getDepartments = async (req, res, next) => {
   try {
-    await ensureDefaultDepartments();
-
     const { search, status, all, page = 1, limit = 10 } = req.query;
 
     const query = {};
 
-    // Multi-tenant SaaS: Admin & Staff only see departments belonging to their hospital
-    if (req.user && (req.user.role === 'admin' || req.user.role === 'staff')) {
-      const tenantId = req.user.role === 'admin' ? req.user.id : (req.user.hospitalAdmin || req.user.createdBy);
-      if (tenantId) {
-        query.$or = [
-          { hospitalAdmin: tenantId },
-          { createdBy: tenantId }
-        ];
+    // Multi-tenant SaaS: Scope departments strictly to the user's hospital tenant
+    const tenantId = getDeptTenantId(req.user);
+    if (req.user && req.user.role !== 'superadmin') {
+      if (!tenantId) {
+        return res.status(200).json({ success: true, departments: [], total: 0, page: 1, totalPages: 1 });
       }
+      query.$or = [
+        { hospitalAdmin: tenantId },
+        { createdBy: tenantId }
+      ];
     }
 
     if (search) {
@@ -129,10 +137,18 @@ exports.getDepartments = async (req, res, next) => {
       .skip(skip)
       .limit(Number(limit));
 
-    // Get doctor counts for each department
+    // Get doctor counts for each department scoped to this tenant
     const deptNames = departments.map((d) => d.name);
+    const doctorMatch = { department: { $in: deptNames } };
+    if (tenantId) {
+      const tenantDoctorIds = await User.find({
+        role: 'doctor',
+        $or: [{ hospitalAdmin: tenantId }, { createdBy: tenantId }]
+      }).distinct('_id');
+      doctorMatch.user = { $in: tenantDoctorIds };
+    }
     const doctorCounts = await DoctorProfile.aggregate([
-      { $match: { department: { $in: deptNames } } },
+      { $match: doctorMatch },
       { $group: { _id: '$department', count: { $sum: 1 } } }
     ]);
 
@@ -167,8 +183,24 @@ exports.getDepartmentById = async (req, res, next) => {
     if (!department) {
       return res.status(404).json({ success: false, message: 'Department not found.' });
     }
+    const tenantId = getDeptTenantId(req.user);
+    if (
+      tenantId &&
+      department.hospitalAdmin?.toString() !== tenantId.toString() &&
+      department.createdBy?.toString() !== tenantId.toString()
+    ) {
+      return res.status(403).json({ success: false, message: 'Access denied: Department belongs to another hospital.' });
+    }
 
-    const doctorCount = await DoctorProfile.countDocuments({ department: department.name });
+    const doctorFilter = { department: department.name };
+    if (tenantId) {
+      const tenantDoctorIds = await User.find({
+        role: 'doctor',
+        $or: [{ hospitalAdmin: tenantId }, { createdBy: tenantId }]
+      }).distinct('_id');
+      doctorFilter.user = { $in: tenantDoctorIds };
+    }
+    const doctorCount = await DoctorProfile.countDocuments(doctorFilter);
 
     res.status(200).json({
       success: true,
@@ -233,14 +265,22 @@ exports.createDepartment = async (req, res, next) => {
       }
     }
 
+    await ensureScopedDeptIndexes();
+
     const cleanName = name.trim();
     const cleanCode = code.trim().toUpperCase();
+    const tenantId = getDeptTenantId(req.user);
 
-    // Check duplicate name or code
+    // Check duplicate name or code strictly within this hospital tenant
     const existing = await Department.findOne({
-      $or: [
-        { name: { $regex: `^${cleanName}$`, $options: 'i' } },
-        { code: cleanCode }
+      ...(tenantId ? { $or: [{ hospitalAdmin: tenantId }, { createdBy: tenantId }] } : {}),
+      $and: [
+        {
+          $or: [
+            { name: { $regex: `^${cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' } },
+            { code: cleanCode }
+          ]
+        }
       ]
     });
 
@@ -248,8 +288,8 @@ exports.createDepartment = async (req, res, next) => {
       return res.status(400).json({
         success: false,
         message: existing.code === cleanCode
-          ? `Department code '${cleanCode}' is already registered.`
-          : `Department with name '${cleanName}' already exists.`
+          ? `Department code '${cleanCode}' is already registered in your hospital.`
+          : `Department with name '${cleanName}' already exists in your hospital.`
       });
     }
 
@@ -262,7 +302,7 @@ exports.createDepartment = async (req, res, next) => {
       contactPhone: contactPhone ? contactPhone.trim() : '',
       contactEmail: contactEmail ? contactEmail.trim().toLowerCase() : '',
       status: status || 'active',
-      hospitalAdmin: req.user ? req.user.id : null,
+      hospitalAdmin: tenantId || (req.user ? req.user.id : null),
       createdBy: req.user ? req.user.id : null
     });
 
@@ -316,26 +356,34 @@ exports.updateDepartment = async (req, res, next) => {
       status
     } = req.body;
 
+    const tenantId = getDeptTenantId(req.user) || department.hospitalAdmin || department.createdBy;
+
     if (name) {
       const cleanName = name.trim();
       const duplicateName = await Department.findOne({
         _id: { $ne: department._id },
-        name: { $regex: `^${cleanName}$`, $options: 'i' }
+        ...(tenantId ? { $or: [{ hospitalAdmin: tenantId }, { createdBy: tenantId }] } : {}),
+        name: { $regex: `^${cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' }
       });
       if (duplicateName) {
         return res.status(400).json({
           success: false,
-          message: `Department name '${cleanName}' is already used by another department.`
+          message: `Department name '${cleanName}' is already used by another department in your hospital.`
         });
       }
 
-      // If department name changed, sync doctors with old name
+      // If department name changed, sync only this hospital's doctors
       const oldName = department.name;
       if (oldName !== cleanName) {
-        await DoctorProfile.updateMany(
-          { department: oldName },
-          { department: cleanName }
-        );
+        const doctorUpdateFilter = { department: oldName };
+        if (tenantId) {
+          const tenantDoctorIds = await User.find({
+            role: 'doctor',
+            $or: [{ hospitalAdmin: tenantId }, { createdBy: tenantId }]
+          }).distinct('_id');
+          doctorUpdateFilter.user = { $in: tenantDoctorIds };
+        }
+        await DoctorProfile.updateMany(doctorUpdateFilter, { department: cleanName });
       }
       department.name = cleanName;
     }
@@ -344,12 +392,13 @@ exports.updateDepartment = async (req, res, next) => {
       const cleanCode = code.trim().toUpperCase();
       const duplicateCode = await Department.findOne({
         _id: { $ne: department._id },
+        ...(tenantId ? { $or: [{ hospitalAdmin: tenantId }, { createdBy: tenantId }] } : {}),
         code: cleanCode
       });
       if (duplicateCode) {
         return res.status(400).json({
           success: false,
-          message: `Department code '${cleanCode}' is already registered.`
+          message: `Department code '${cleanCode}' is already registered in your hospital.`
         });
       }
       department.code = cleanCode;
@@ -403,8 +452,17 @@ exports.deleteDepartment = async (req, res, next) => {
       return res.status(403).json({ success: false, message: 'Access denied: Department belongs to another hospital.' });
     }
 
-    // Check if any doctors belong to this department
-    const doctorCount = await DoctorProfile.countDocuments({ department: department.name });
+    // Check if any doctors in THIS hospital belong to this department
+    const deptOwnerId = getDeptTenantId(req.user) || department.hospitalAdmin || department.createdBy;
+    const doctorFilter = { department: department.name };
+    if (deptOwnerId) {
+      const tenantDoctorIds = await User.find({
+        role: 'doctor',
+        $or: [{ hospitalAdmin: deptOwnerId }, { createdBy: deptOwnerId }]
+      }).distinct('_id');
+      doctorFilter.user = { $in: tenantDoctorIds };
+    }
+    const doctorCount = await DoctorProfile.countDocuments(doctorFilter);
     if (doctorCount > 0) {
       return res.status(400).json({
         success: false,

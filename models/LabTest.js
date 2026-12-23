@@ -10,7 +10,6 @@ const labTestSchema = new mongoose.Schema(
     testCode: {
       type: String,
       required: [true, 'Test code is required'],
-      unique: true,
       trim: true,
       uppercase: true
     },
@@ -72,5 +71,6 @@ const labTestSchema = new mongoose.Schema(
 
 labTestSchema.index({ category: 1, isActive: 1 });
 labTestSchema.index({ testName: 1 });
+labTestSchema.index({ hospitalAdmin: 1, testCode: 1 }, { unique: true });
 
 module.exports = mongoose.model('LabTest', labTestSchema);

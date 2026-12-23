@@ -10,7 +10,9 @@ const invoiceTransactionSchema = new mongoose.Schema({
   },
   reference: { type: String, trim: true, default: '' },
   note: { type: String, trim: true, default: '' },
-  performedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true }
+  performedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  performedByName: { type: String, trim: true, default: '' },
+  performedByRole: { type: String, trim: true, default: '' }
 }, { timestamps: true });
 
 const invoiceSchema = new mongoose.Schema(
@@ -19,14 +21,14 @@ const invoiceSchema = new mongoose.Schema(
     patient: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     category: {
       type: String,
-      enum: ['OPD', 'IPD', 'Lab', 'Radiology', 'OT', 'Consolidated', 'Other'],
+      enum: ['OPD', 'IPD', 'Lab', 'Radiology', 'Blood Bank', 'OT', 'Ambulance', 'Consolidated', 'Other'],
       default: 'OPD'
     },
     description: { type: String, required: true, trim: true },
     billedItems: {
       type: [
         {
-          kind: { type: String, enum: ['OPD', 'IPD', 'Lab', 'Radiology', 'OT', 'Other'], default: 'Other' },
+          kind: { type: String, enum: ['OPD', 'IPD', 'Lab', 'Radiology', 'Blood Bank', 'OT', 'Ambulance', 'Other'], default: 'Other' },
           sourceId: { type: mongoose.Schema.Types.ObjectId, default: null },
           label: { type: String, trim: true, default: '' },
           amount: { type: Number, default: 0 }
@@ -49,7 +51,9 @@ const invoiceSchema = new mongoose.Schema(
       default: 'Pending'
     },
     hospitalAdmin: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true }
+    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    createdByName: { type: String, trim: true, default: '' },
+    createdByRole: { type: String, trim: true, default: '' }
   },
   { timestamps: true }
 );

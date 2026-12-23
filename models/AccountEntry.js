@@ -17,13 +17,15 @@ const accountEntrySchema = new mongoose.Schema(
     },
     paymentMode: {
       type: String,
-      enum: ['Cash', 'Bank', 'UPI', 'Card'],
+      enum: ['Cash', 'Bank', 'Bank Transfer', 'UPI', 'Card', 'Insurance'],
       default: 'Cash'
     },
     description: { type: String, trim: true, default: '' },
+    referenceNumber: { type: String, trim: true, default: '' },
     entryDate: { type: Date, default: Date.now },
     hospitalAdmin: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true }
+    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    createdByName: { type: String, trim: true, default: '' }
   },
   { timestamps: true }
 );

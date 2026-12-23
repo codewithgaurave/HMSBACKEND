@@ -44,6 +44,11 @@ const surgeryScheduleSchema = new mongoose.Schema(
       type: Number,
       default: 90
     },
+    fee: {
+      type: Number,
+      default: 0,
+      min: 0
+    },
     status: {
       type: String,
       enum: ['Scheduled', 'In Progress', 'Completed', 'Cancelled'],

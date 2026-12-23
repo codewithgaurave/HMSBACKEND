@@ -50,6 +50,24 @@ const protect = async (req, res, next) => {
       });
     }
 
+    if (user.hospitalAdmin && !['superadmin', 'admin'].includes(user.role)) {
+      const parentAdmin = await User.findById(user.hospitalAdmin).select('status blockReason').lean();
+      if (parentAdmin && parentAdmin.status === 'blocked') {
+        return res.status(403).json({
+          success: false,
+          message: parentAdmin.blockReason
+            ? `Your hospital account has been suspended by Super Administrator: ${parentAdmin.blockReason}`
+            : 'Your hospital account has been suspended by Super Administrator.'
+        });
+      }
+      if (parentAdmin && parentAdmin.status !== 'active') {
+        return res.status(403).json({
+          success: false,
+          message: 'Your hospital account is currently deactivated.'
+        });
+      }
+    }
+
     req.user = user;
     next();
   } catch (error) {

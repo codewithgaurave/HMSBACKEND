@@ -17,6 +17,16 @@ const radiologyOrderSchema = new mongoose.Schema(
       ref: 'User',
       default: null
     },
+    radiologyTest: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'RadiologyTest',
+      default: null
+    },
+    scanName: {
+      type: String,
+      trim: true,
+      default: ''
+    },
     modality: {
       type: String,
       enum: ['X-Ray', 'MRI', 'CT Scan', 'Ultrasound'],
@@ -26,6 +36,11 @@ const radiologyOrderSchema = new mongoose.Schema(
       type: String,
       required: [true, 'Body part / scan region is required'],
       trim: true
+    },
+    price: {
+      type: Number,
+      min: 0,
+      default: 0
     },
     priority: {
       type: String,
@@ -46,6 +61,21 @@ const radiologyOrderSchema = new mongoose.Schema(
       type: String,
       trim: true,
       default: ''
+    },
+    reportUrl: {
+      type: String,
+      trim: true,
+      default: ''
+    },
+    reportFileName: {
+      type: String,
+      trim: true,
+      default: ''
+    },
+    performedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null
     },
     scheduledDate: {
       type: Date,

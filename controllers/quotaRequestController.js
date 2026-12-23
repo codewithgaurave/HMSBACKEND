@@ -9,7 +9,8 @@ const resourceFieldMap = {
   beds: 'maxBeds',
   departments: 'maxDepartments',
   labs: 'maxLabs',
-  drivers: 'maxDrivers'
+  drivers: 'maxDrivers',
+  ambulances: 'maxAmbulances'
 };
 
 // @desc    Admin sends Quota Extension Enquiry / Request to SuperAdmin

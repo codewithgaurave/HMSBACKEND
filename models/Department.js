@@ -5,14 +5,12 @@ const departmentSchema = new mongoose.Schema(
     name: {
       type: String,
       required: [true, 'Please provide department name'],
-      unique: true,
       trim: true,
       maxlength: [100, 'Department name cannot exceed 100 characters']
     },
     code: {
       type: String,
       required: [true, 'Please provide department code'],
-      unique: true,
       uppercase: true,
       trim: true,
       maxlength: [10, 'Department code cannot exceed 10 characters']
@@ -66,5 +64,7 @@ const departmentSchema = new mongoose.Schema(
 );
 
 departmentSchema.index({ name: 1, status: 1 });
+departmentSchema.index({ hospitalAdmin: 1, code: 1 }, { unique: true });
+departmentSchema.index({ hospitalAdmin: 1, name: 1 }, { unique: true });
 
 module.exports = mongoose.model('Department', departmentSchema);

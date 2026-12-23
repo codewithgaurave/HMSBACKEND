@@ -8,6 +8,7 @@ const AuditLog = require('../models/AuditLog');
 const DoctorProfile = require('../models/DoctorProfile');
 const Department = require('../models/Department');
 const Bed = require('../models/Bed');
+const Ambulance = require('../models/Ambulance');
 
 // @desc    Get aggregated Admin Dashboard metrics & trends
 // @route   GET /api/reports/admin-dashboard
@@ -339,17 +340,21 @@ exports.getReportsSummary = async (req, res, next) => {
       };
     }
 
+    const isAdmin = req.user.role === 'admin';
+    const tenantScope = isAdmin ? { hospitalAdmin: req.user.id } : {};
+    const patientScope = isAdmin ? { $or: [{ hospitalAdmin: req.user.id }, { createdBy: req.user.id }] } : {};
+
     let reportData = {};
 
     if (reportType === 'appointments' || !reportType) {
-      reportData.appointments = await Appointment.find(dateFilter)
+      reportData.appointments = await Appointment.find({ ...dateFilter, ...tenantScope })
         .populate('doctor', 'name')
         .populate('patient', 'name phone')
         .sort({ appointmentDate: -1 });
     }
 
     if (reportType === 'lab' || !reportType) {
-      reportData.labRequests = await LabRequest.find(dateFilter)
+      reportData.labRequests = await LabRequest.find({ ...dateFilter, ...tenantScope })
         .populate('labTest')
         .populate('patient', 'name')
         .populate('doctor', 'name')
@@ -357,7 +362,7 @@ exports.getReportsSummary = async (req, res, next) => {
     }
 
     if (reportType === 'patients' || !reportType) {
-      reportData.patients = await User.find({ role: 'patient', ...dateFilter })
+      reportData.patients = await User.find({ role: 'patient', ...patientScope, ...dateFilter })
         .select('-password')
         .sort({ createdAt: -1 });
     }
@@ -379,6 +384,16 @@ exports.getAuditLogs = async (req, res, next) => {
     const { action, role, page = 1, limit = 20 } = req.query;
 
     const query = {};
+    if (req.user.role === 'admin') {
+      const tenantUserIds = await User.find({
+        $or: [
+          { _id: req.user.id },
+          { hospitalAdmin: req.user.id },
+          { createdBy: req.user.id }
+        ]
+      }).distinct('_id');
+      query.performedBy = { $in: tenantUserIds };
+    }
     if (action && action !== 'all') {
       query.action = action;
     }
@@ -431,7 +446,7 @@ exports.getSuperAdminAnalytics = async (req, res, next) => {
       User.countDocuments({ role: 'admin', status: 'active' }),
       User.countDocuments({ role: 'admin', status: 'blocked' }),
       User.countDocuments({ role: 'doctor' }),
-      User.countDocuments({ role: { $in: ['staff', 'receptionist', 'nurse'] } }),
+      User.countDocuments({ role: { $in: ['staff', 'receptionist', 'nurse', 'radiologist'] } }),
       User.countDocuments({ role: 'patient' }),
       Department.countDocuments(),
       Bed.countDocuments(),
@@ -472,10 +487,11 @@ exports.getSuperAdminAnalytics = async (req, res, next) => {
     const admins = await User.find({ role: 'admin' }).select('name email quotas status createdAt').limit(10);
     const adminCapacityBreakdown = await Promise.all(
       admins.map(async (adm) => {
-        const [docsCount, staffsCount, driversCount, bedsCount, deptsCount, labsCount] = await Promise.all([
+        const [docsCount, staffsCount, driversCount, ambulancesCount, bedsCount, deptsCount, labsCount] = await Promise.all([
           User.countDocuments({ role: 'doctor', createdBy: adm._id }),
-          User.countDocuments({ role: { $in: ['staff', 'receptionist', 'nurse'] }, createdBy: adm._id }),
+          User.countDocuments({ role: { $in: ['staff', 'receptionist', 'nurse', 'radiologist'] }, createdBy: adm._id }),
           User.countDocuments({ role: 'driver', createdBy: adm._id }),
+          Ambulance.countDocuments({ hospitalAdmin: adm._id }),
           Bed.countDocuments({ createdBy: adm._id }),
           Department.countDocuments({ createdBy: adm._id }),
           LabTest.countDocuments({ createdBy: adm._id })
@@ -492,12 +508,14 @@ exports.getSuperAdminAnalytics = async (req, res, next) => {
             maxBeds: 100,
             maxDepartments: 20,
             maxLabs: 50,
-            maxDrivers: 5
+            maxDrivers: 5,
+            maxAmbulances: 5
           },
           consumed: {
             doctors: docsCount,
             staffs: staffsCount,
             drivers: driversCount,
+            ambulances: ambulancesCount,
             beds: bedsCount,
             departments: deptsCount,
             labs: labsCount
