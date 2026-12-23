@@ -6,6 +6,7 @@ const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
 const path = require('path');
 const fs = require('fs');
+const { notifySafe } = require('../utils/pushNotification');
 
 const getLabTenantId = (user) => {
   if (!user || user.role === 'superadmin') return null;
@@ -815,6 +816,36 @@ exports.createLabRequest = async (req, res, next) => {
       .populate('doctor', 'name email')
       .populate('assignedStaff', 'name email');
 
+    if (tenantId) {
+      notifySafe({
+        hospitalAdminId: tenantId,
+        senderId: req.user.id,
+        senderName: populated?.doctor?.name || req.user.name || 'Doctor',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [assignedSpecialist._id],
+        title: `New Lab Test Assigned (${request.priority})`,
+        message: `${labTest.testName} (${labTest.sampleType}) for ${populated?.patient?.name || 'Patient'}.`,
+        priority: ['Urgent', 'Emergency', 'Stat'].includes(request.priority) ? 'Urgent' : 'Important',
+        actionUrl: '/lab/queue'
+      });
+
+      if (req.user.role !== 'patient') {
+        notifySafe({
+          hospitalAdminId: tenantId,
+          senderId: req.user.id,
+          senderName: populated?.doctor?.name || req.user.name || 'Hospital Lab',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [patientId],
+          title: 'Lab Test Ordered',
+          message: `${labTest.testName} has been requested (Assigned Lab Specialist: ${assignedSpecialist.name}).`,
+          priority: 'Normal',
+          actionUrl: '/patient/lab-reports'
+        });
+      }
+    }
+
     res.status(201).json({
       success: true,
       message: 'Laboratory investigation requested successfully.',
@@ -1083,6 +1114,46 @@ exports.updateRequestStatus = async (req, res, next) => {
       .populate('doctor', 'name email')
       .populate('assignedStaff', 'name email');
 
+    if (labReq.hospitalAdmin && ['Sample Collected', 'Rejected', 'Cancelled', 'Published'].includes(status)) {
+      const testName = populated?.labTest?.testName || 'Lab Test';
+      const patientLabel = populated?.patient?.name || 'Patient';
+      notifySafe({
+        hospitalAdminId: labReq.hospitalAdmin,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Laboratory',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [labReq.patient],
+        title: `Lab Test Update: ${status}`,
+        message:
+          status === 'Rejected'
+            ? `${testName} sample was rejected: ${rejectionReason}`
+            : status === 'Sample Collected'
+              ? `Sample collected for ${testName}. Processing will begin shortly.`
+              : `${testName} request status changed to ${status}.`,
+        priority: status === 'Rejected' ? 'Important' : 'Normal',
+        actionUrl: '/patient/lab-reports'
+      });
+
+      if (labReq.doctor && ['Rejected', 'Sample Collected', 'Published'].includes(status)) {
+        notifySafe({
+          hospitalAdminId: labReq.hospitalAdmin,
+          senderId: req.user.id,
+          senderName: req.user.name || 'Laboratory',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [labReq.doctor],
+          title: `Lab ${status}: ${testName}`,
+          message:
+            status === 'Rejected'
+              ? `${testName} for ${patientLabel} was rejected: ${rejectionReason}`
+              : `${testName} for ${patientLabel} is now "${status}".`,
+          priority: status === 'Rejected' ? 'Important' : 'Normal',
+          actionUrl: '/doctor/lab-requests'
+        });
+      }
+    }
+
     res.status(200).json({
       success: true,
       message: `Request status transitioned to "${status}".`,
@@ -1230,6 +1301,51 @@ exports.recordLabResult = async (req, res, next) => {
       }
     });
 
+    if (labReq.hospitalAdmin) {
+      const testTitle = labReq.labTest?.testName || 'Lab Test';
+      if (isPublishing) {
+        notifySafe({
+          hospitalAdminId: labReq.hospitalAdmin,
+          senderId: req.user.id,
+          senderName: req.user.name || 'Pathology Lab',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [labReq.patient],
+          title: `Lab Report Ready: ${testTitle}`,
+          message: `Your verified ${testTitle} diagnostic report has been published.${reportFileName ? ` File attached: ${reportFileName}` : ''}`,
+          priority: 'Important',
+          actionUrl: '/patient/lab-reports'
+        });
+        if (labReq.doctor) {
+          notifySafe({
+            hospitalAdminId: labReq.hospitalAdmin,
+            senderId: req.user.id,
+            senderName: req.user.name || 'Pathology Lab',
+            senderRole: req.user.role,
+            targetType: 'user',
+            recipientIds: [labReq.doctor],
+            title: `Lab Report Released: ${testTitle}`,
+            message: `Verified report for ${testTitle} is now available for review.`,
+            priority: 'Important',
+            actionUrl: '/doctor/lab-requests'
+          });
+        }
+      } else {
+        notifySafe({
+          hospitalAdminId: labReq.hospitalAdmin,
+          senderId: req.user.id,
+          senderName: req.user.name || 'Lab Specialist',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [labReq.hospitalAdmin],
+          title: `Lab Result Completed (Pending Release)`,
+          message: `Bench results recorded for ${testTitle}. Ready for review & release.`,
+          priority: 'Normal',
+          actionUrl: '/admin/laboratory'
+        });
+      }
+    }
+
     res.status(200).json({
       success: true,
       message: isPublishing
@@ -1322,6 +1438,35 @@ exports.reviewAndReleaseResult = async (req, res, next) => {
 
     await labReq.save();
     await result.save();
+
+    if (action === 'release' && labReq.hospitalAdmin) {
+      notifySafe({
+        hospitalAdminId: labReq.hospitalAdmin,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Pathology Lab',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [labReq.patient],
+        title: 'Official Lab Report Released',
+        message: 'Your verified pathology report has been released and is available to view & print.',
+        priority: 'Important',
+        actionUrl: '/patient/lab-reports'
+      });
+      if (labReq.doctor) {
+        notifySafe({
+          hospitalAdminId: labReq.hospitalAdmin,
+          senderId: req.user.id,
+          senderName: req.user.name || 'Pathology Lab',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [labReq.doctor],
+          title: 'Lab Report Released',
+          message: 'A lab report for your referred patient has been released.',
+          priority: 'Important',
+          actionUrl: '/doctor/lab-requests'
+        });
+      }
+    }
 
     res.status(200).json({
       success: true,

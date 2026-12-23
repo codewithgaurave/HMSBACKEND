@@ -5,6 +5,7 @@ const HospitalCertificate = require('../models/HospitalCertificate');
 const PatientDocument = require('../models/PatientDocument');
 const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
+const { notifySafe } = require('../utils/pushNotification');
 
 const TYPE_PREFIXES = {
   'Refer Letter': 'REF',
@@ -286,6 +287,21 @@ exports.createCertificate = async (req, res, next) => {
       .populate('doctor', 'name email')
       .populate('issuedBy', 'name role');
 
+    if (resolvedPatient && certificate.status === 'Issued') {
+      notifySafe({
+        hospitalAdminId: tenantId,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Hospital Desk',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [resolvedPatient._id],
+        title: `${certificate.certificateType} Issued`,
+        message: `Your ${certificate.certificateType} (${certificate.certificateNumber}) has been generated.`,
+        priority: 'Normal',
+        actionUrl: '/patient/medical-records'
+      });
+    }
+
     res.status(201).json({
       success: true,
       message: `${certificateType} generated successfully.`,
@@ -519,6 +535,19 @@ exports.uploadPatientDocument = async (req, res, next) => {
     const populated = await PatientDocument.findById(doc._id)
       .populate('patient', 'name email phone')
       .populate('uploadedBy', 'name role');
+
+    notifySafe({
+      hospitalAdminId: tenantId,
+      senderId: req.user.id,
+      senderName: req.user.name || 'Hospital Desk',
+      senderRole: req.user.role,
+      targetType: 'user',
+      recipientIds: [check.user._id],
+      title: 'New Medical Document Uploaded',
+      message: `"${doc.documentTitle}" (${doc.documentType}) has been uploaded to your patient vault.`,
+      priority: 'Normal',
+      actionUrl: '/patient/medical-records'
+    });
 
     res.status(201).json({
       success: true,

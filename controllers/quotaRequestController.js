@@ -1,6 +1,7 @@
 const QuotaRequest = require('../models/QuotaRequest');
 const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
+const { notifySafe } = require('../utils/pushNotification');
 
 // Map resourceType to user schema field
 const resourceFieldMap = {
@@ -64,6 +65,19 @@ exports.createQuotaRequest = async (req, res, next) => {
         newTotalLimit,
         reason
       }
+    });
+
+    notifySafe({
+      hospitalAdminId: admin._id,
+      senderId: admin._id,
+      senderName: admin.name || 'Hospital Admin',
+      senderRole: 'admin',
+      targetType: 'role',
+      targetRole: 'superadmin',
+      title: `Quota Extension Request (${resourceType})`,
+      message: `${admin.name} requested +${additional} ${resourceType} (Current: ${currentLimit} -> New: ${newTotalLimit}).`,
+      priority: 'Important',
+      actionUrl: '/superadmin/quota-requests'
     });
 
     res.status(201).json({
@@ -163,6 +177,19 @@ exports.reviewQuotaRequest = async (req, res, next) => {
         }
       });
 
+      notifySafe({
+        hospitalAdminId: admin._id,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Super Administrator',
+        senderRole: 'superadmin',
+        targetType: 'user',
+        recipientIds: [admin._id],
+        title: `Quota Approved (${request.resourceType})`,
+        message: `SuperAdmin approved +${additionalToAdd} ${request.resourceType}. New limit: ${newTotal}.`,
+        priority: 'Important',
+        actionUrl: '/admin/quota-requests'
+      });
+
       return res.status(200).json({
         success: true,
         message: `Approved! ${additionalToAdd} additional units added. New ${request.resourceType} limit is ${newTotal}.`,
@@ -187,6 +214,19 @@ exports.reviewQuotaRequest = async (req, res, next) => {
           resourceType: request.resourceType,
           reason: reviewNotes
         }
+      });
+
+      notifySafe({
+        hospitalAdminId: admin._id,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Super Administrator',
+        senderRole: 'superadmin',
+        targetType: 'user',
+        recipientIds: [admin._id],
+        title: `Quota Request Rejected (${request.resourceType})`,
+        message: `Your ${request.resourceType} quota request was rejected.${reviewNotes ? ` Note: ${reviewNotes}` : ''}`,
+        priority: 'Important',
+        actionUrl: '/admin/quota-requests'
       });
 
       return res.status(200).json({

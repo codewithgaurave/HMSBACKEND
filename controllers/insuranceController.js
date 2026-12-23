@@ -3,6 +3,7 @@ const Invoice = require('../models/Invoice');
 const AccountEntry = require('../models/AccountEntry');
 const AuditLog = require('../models/AuditLog');
 const User = require('../models/User');
+const { sendPanelNotification } = require('../utils/pushNotification');
 const mongoose = require('mongoose');
 
 const getTenantAdminId = (user) => (user.role === 'admin' ? user.id : user.hospitalAdmin || user.createdBy || null);
@@ -185,6 +186,21 @@ exports.createClaim = async (req, res, next) => {
       createdBy: req.user.id
     });
 
+    if (req.user.role === 'patient') {
+      sendPanelNotification({
+        hospitalAdminId: tenantId,
+        senderId: req.user.id,
+        senderName: patient.name || 'Patient',
+        senderRole: 'patient',
+        targetType: 'role',
+        targetRole: 'admin',
+        title: `New Insurance Claim Submitted (${claim.claimNumber})`,
+        message: `${patient.name} submitted a ${claim.claimType} claim for ₹${claim.claimAmount.toLocaleString('en-IN')} (${claim.providerName}).`,
+        priority: 'Important',
+        actionUrl: '/admin/insurance'
+      }).catch(() => {});
+    }
+
     res.status(201).json({ success: true, message: 'Insurance claim submitted.', claim });
   } catch (error) {
     next(error);
@@ -279,6 +295,27 @@ exports.updateClaim = async (req, res, next) => {
     }
 
     await claim.save();
+
+    if (status && ['Under Review', 'Approved', 'Rejected', 'Settled'].includes(status)) {
+      sendPanelNotification({
+        hospitalAdminId: claim.hospitalAdmin,
+        senderId: req.user.id,
+        senderName: 'Insurance & TPA Desk',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [claim.patient],
+        title: `Insurance Claim ${status} (${claim.claimNumber})`,
+        message:
+          status === 'Settled'
+            ? `Your ${claim.providerName} claim (${claim.claimNumber}) for ₹${Number(claim.approvedAmount || claim.claimAmount).toLocaleString('en-IN')} has been settled${billingSync.synced ? ` and credited to Invoice ${billingSync.invoiceNumber}` : ''}.`
+            : status === 'Approved'
+              ? `Your ${claim.providerName} claim (${claim.claimNumber}) is approved for ₹${Number(claim.approvedAmount || 0).toLocaleString('en-IN')}.`
+              : `Your ${claim.providerName} claim (${claim.claimNumber}) status updated to ${status}.`,
+        priority: status === 'Rejected' ? 'Urgent' : 'Important',
+        actionUrl: '/patient/insurance'
+      }).catch(() => {});
+    }
+
     res.status(200).json({
       success: true,
       message: billingSync.synced

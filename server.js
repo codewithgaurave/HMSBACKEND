@@ -7,7 +7,6 @@ const path = require('path');
 const rateLimit = require('express-rate-limit');
 const connectDB = require('./config/db');
 const errorHandler = require('./middleware/errorMiddleware');
-const { processScheduledNotifications } = require('./controllers/notificationController');
 
 // Load environment variables
 dotenv.config();
@@ -155,14 +154,6 @@ if (process.env.NODE_ENV !== 'test') {
   server = app.listen(PORT, () => {
     console.log(`[Server] HMS Backend listening on port ${PORT} in ${process.env.NODE_ENV || 'development'} mode`);
   });
-  processScheduledNotifications().catch((error) => {
-    console.error(`[Notification Scheduler] ${error.message}`);
-  });
-  setInterval(() => {
-    processScheduledNotifications().catch((error) => {
-      console.error(`[Notification Scheduler] ${error.message}`);
-    });
-  }, 60 * 1000);
 
   // Handle unhandled promise rejections
   process.on('unhandledRejection', (err) => {

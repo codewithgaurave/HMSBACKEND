@@ -3,6 +3,7 @@ const DoctorProfile = require('../models/DoctorProfile');
 const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
 const mongoose = require('mongoose');
+const { notifySafe } = require('../utils/pushNotification');
 
 const ensureAppointmentPermission = (req, res) => {
   if (req.user.role === 'admin' && req.user.permissions?.canManageAppointments === false) {
@@ -171,6 +172,51 @@ exports.bookAppointment = async (req, res, next) => {
     const populated = await Appointment.findById(appointment._id)
       .populate('doctor', 'name email phone avatar')
       .populate('patient', 'name email phone avatar');
+
+    if (hospAdmin) {
+      const dateStr = new Date(selectedDate).toLocaleDateString('en-IN');
+      const slotStr = `${timeSlot.start} - ${timeSlot.end}`;
+      notifySafe({
+        hospitalAdminId: hospAdmin,
+        senderId: req.user.id,
+        senderName: populated?.patient?.name || req.user.name || 'Patient',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [doctorId],
+        title: 'New Appointment Booked',
+        message: `${populated?.patient?.name || 'Patient'} booked an appointment on ${dateStr} (${slotStr}) — ${reasonForVisit}`,
+        priority: 'Important',
+        actionUrl: '/doctor/appointments'
+      });
+
+      if (req.user.role !== 'patient') {
+        notifySafe({
+          hospitalAdminId: hospAdmin,
+          senderId: req.user.id,
+          senderName: req.user.name || 'Hospital Desk',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [patientId],
+          title: 'Appointment Confirmed',
+          message: `Your appointment with ${populated?.doctor?.name || 'Doctor'} is confirmed for ${dateStr} (${slotStr}).`,
+          priority: 'Normal',
+          actionUrl: '/patient/appointments'
+        });
+      } else {
+        notifySafe({
+          hospitalAdminId: hospAdmin,
+          senderId: req.user.id,
+          senderName: populated?.patient?.name || 'Patient',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [hospAdmin],
+          title: 'New Patient Appointment Booking',
+          message: `${populated?.patient?.name || 'Patient'} booked ${populated?.doctor?.name || 'Doctor'} on ${dateStr} (${slotStr}).`,
+          priority: 'Normal',
+          actionUrl: '/admin/appointments'
+        });
+      }
+    }
 
     res.status(201).json({
       success: true,
@@ -395,6 +441,37 @@ exports.updateAppointmentStatus = async (req, res, next) => {
       .populate('doctor', 'name email phone avatar')
       .populate('patient', 'name email phone avatar');
 
+    if (appointment.hospitalAdmin) {
+      const dateStr = new Date(appointment.appointmentDate).toLocaleDateString('en-IN');
+      if (req.user.role === 'patient') {
+        notifySafe({
+          hospitalAdminId: appointment.hospitalAdmin,
+          senderId: req.user.id,
+          senderName: updated?.patient?.name || 'Patient',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [appointment.doctor],
+          title: `Appointment ${status}`,
+          message: `${updated?.patient?.name || 'Patient'} cancelled their appointment on ${dateStr} (${appointment.timeSlot?.start || ''}).`,
+          priority: 'Important',
+          actionUrl: '/doctor/appointments'
+        });
+      } else {
+        notifySafe({
+          hospitalAdminId: appointment.hospitalAdmin,
+          senderId: req.user.id,
+          senderName: updated?.doctor?.name || req.user.name || 'Hospital',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [appointment.patient],
+          title: `Appointment ${status}`,
+          message: `Your appointment with ${updated?.doctor?.name || 'Doctor'} on ${dateStr} is now ${status}.${cancellationReason ? ` Note: ${cancellationReason}` : ''}`,
+          priority: ['Cancelled', 'Rejected'].includes(status) ? 'Important' : 'Normal',
+          actionUrl: '/patient/appointments'
+        });
+      }
+    }
+
     res.status(200).json({
       success: true,
       message: `Appointment status updated to ${status}.`,
@@ -464,6 +541,37 @@ exports.rescheduleAppointment = async (req, res, next) => {
     appointment.timeSlot = timeSlot;
     appointment.status = 'Confirmed';
     await appointment.save();
+
+    if (appointment.hospitalAdmin) {
+      const newDateStr = new Date(newDate).toLocaleDateString('en-IN');
+      const newSlotStr = `${timeSlot.start} - ${timeSlot.end}`;
+      notifySafe({
+        hospitalAdminId: appointment.hospitalAdmin,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Hospital',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [appointment.patient],
+        title: 'Appointment Rescheduled',
+        message: `Your appointment has been rescheduled to ${newDateStr} (${newSlotStr}).`,
+        priority: 'Important',
+        actionUrl: '/patient/appointments'
+      });
+      if (req.user.id !== appointment.doctor.toString()) {
+        notifySafe({
+          hospitalAdminId: appointment.hospitalAdmin,
+          senderId: req.user.id,
+          senderName: req.user.name || 'Hospital',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [appointment.doctor],
+          title: 'Appointment Rescheduled',
+          message: `Appointment moved to ${newDateStr} (${newSlotStr}).`,
+          priority: 'Normal',
+          actionUrl: '/doctor/appointments'
+        });
+      }
+    }
 
     res.status(200).json({
       success: true,
@@ -567,6 +675,21 @@ exports.updateAppointmentVitals = async (req, res, next) => {
     }
 
     await appointment.save();
+
+    if (appointment.hospitalAdmin) {
+      notifySafe({
+        hospitalAdminId: appointment.hospitalAdmin,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Doctor',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [appointment.patient],
+        title: 'OPD Vitals & Follow-Up Updated',
+        message: `Your OPD consultation vitals${followUpDate ? ` and follow-up (${new Date(followUpDate).toLocaleDateString('en-IN')})` : ''} have been recorded.`,
+        priority: 'Normal',
+        actionUrl: '/patient/appointments'
+      });
+    }
 
     res.status(200).json({
       success: true,

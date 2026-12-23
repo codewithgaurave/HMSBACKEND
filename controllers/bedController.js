@@ -11,6 +11,7 @@ const RadiologyOrder = require('../models/RadiologyOrder');
 const Prescription = require('../models/Prescription');
 const NursingNote = require('../models/NursingNote');
 const PatientProfile = require('../models/PatientProfile');
+const { notifySafe } = require('../utils/pushNotification');
 
 const generateDischargeCertNumber = () => {
   const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -751,6 +752,50 @@ exports.checkInPatient = async (req, res, next) => {
       }
     });
 
+    const ipdTenantId = bed.hospitalAdmin || (req.user.role === 'admin' ? req.user.id : null);
+    if (ipdTenantId) {
+      if (attendingDoctorId) {
+        notifySafe({
+          hospitalAdminId: ipdTenantId,
+          senderId: req.user.id,
+          senderName: req.user.name || 'IPD Desk',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [attendingDoctorId],
+          title: `New IPD Admission: Bed ${bed.bedNumber}`,
+          message: `${bed.patientName} admitted to ${bed.department?.name || bed.wardType || 'Ward'} (${bed.bedNumber}).`,
+          priority: 'Important',
+          actionUrl: '/doctor/patients'
+        });
+      }
+      if (patientId) {
+        notifySafe({
+          hospitalAdminId: ipdTenantId,
+          senderId: req.user.id,
+          senderName: req.user.name || 'IPD Desk',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [patientId],
+          title: `IPD Bed Admitted: ${bed.bedNumber}`,
+          message: `You have been admitted to ${bed.department?.name || bed.wardType || 'Ward'} (Bed ${bed.bedNumber}) under ${bed.doctorName || 'Attending Doctor'}.`,
+          priority: 'Normal',
+          actionUrl: '/patient/dashboard'
+        });
+      }
+      notifySafe({
+        hospitalAdminId: ipdTenantId,
+        senderId: req.user.id,
+        senderName: req.user.name || 'IPD Desk',
+        senderRole: req.user.role,
+        targetType: 'role',
+        targetRole: 'nurse',
+        title: `New Ward Admission: Bed ${bed.bedNumber}`,
+        message: `${bed.patientName} admitted in ${bed.wardType || bed.department?.name || 'Ward'} (Bed ${bed.bedNumber}).`,
+        priority: 'Important',
+        actionUrl: '/nurse/care'
+      });
+    }
+
     res.status(200).json({
       success: true,
       message: `Patient ${patientName} admitted to bed ${bed.bedNumber} successfully.`,
@@ -906,6 +951,50 @@ exports.transferPatient = async (req, res, next) => {
         transferReason
       }
     });
+
+    const transferTenantId = targetBed.hospitalAdmin || sourceBed.hospitalAdmin || (req.user.role === 'admin' ? req.user.id : null);
+    if (transferTenantId) {
+      if (targetBed.currentPatient) {
+        notifySafe({
+          hospitalAdminId: transferTenantId,
+          senderId: req.user.id,
+          senderName: req.user.name || 'IPD Desk',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [targetBed.currentPatient],
+          title: `Bed Transferred to ${targetBed.bedNumber}`,
+          message: `You have been transferred from Bed ${sourceBed.bedNumber} to ${targetBed.department?.name || targetBed.wardType || 'Ward'} (Bed ${targetBed.bedNumber}).`,
+          priority: 'Important',
+          actionUrl: '/patient/dashboard'
+        });
+      }
+      if (targetBed.attendingDoctor && req.user.id !== targetBed.attendingDoctor.toString()) {
+        notifySafe({
+          hospitalAdminId: transferTenantId,
+          senderId: req.user.id,
+          senderName: req.user.name || 'IPD Desk',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [targetBed.attendingDoctor],
+          title: `Patient Bed Transfer: ${targetBed.patientName}`,
+          message: `${targetBed.patientName} moved from Bed ${sourceBed.bedNumber} to Bed ${targetBed.bedNumber}.`,
+          priority: 'Normal',
+          actionUrl: '/doctor/patients'
+        });
+      }
+      notifySafe({
+        hospitalAdminId: transferTenantId,
+        senderId: req.user.id,
+        senderName: req.user.name || 'IPD Desk',
+        senderRole: req.user.role,
+        targetType: 'role',
+        targetRole: 'nurse',
+        title: `Ward Transfer: ${sourceBed.bedNumber} -> ${targetBed.bedNumber}`,
+        message: `${targetBed.patientName} transferred from Bed ${sourceBed.bedNumber} to ${targetBed.bedNumber}. Reason: ${transferReason}`,
+        priority: 'Important',
+        actionUrl: '/nurse/care'
+      });
+    }
 
     res.status(200).json({
       success: true,
@@ -1066,6 +1155,8 @@ exports.checkOutPatient = async (req, res, next) => {
     }
 
     const patientName = bed.patientName;
+    const dischargedPatientId = bed.currentPatient;
+    const dischargedDoctorId = bed.attendingDoctor;
 
     // Release bed -> set to available (or maintenance)
     bed.status = 'available';
@@ -1096,6 +1187,49 @@ exports.checkOutPatient = async (req, res, next) => {
         dischargeCertificateNumber: dischargeCertificate?.certificateNumber || null
       }
     });
+
+    if (tenantId) {
+      if (dischargedPatientId) {
+        notifySafe({
+          hospitalAdminId: tenantId,
+          senderId: req.user.id,
+          senderName: req.user.name || 'Hospital IPD',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [dischargedPatientId],
+          title: 'IPD Discharge Completed',
+          message: `You have been discharged from Bed ${bed.bedNumber}.${dischargeCertificate ? ` Discharge Letter: ${dischargeCertificate.certificateNumber}` : ''}`,
+          priority: 'Important',
+          actionUrl: '/patient/medical-records'
+        });
+      }
+      if (dischargedDoctorId && req.user.id !== dischargedDoctorId.toString()) {
+        notifySafe({
+          hospitalAdminId: tenantId,
+          senderId: req.user.id,
+          senderName: req.user.name || 'Hospital IPD',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [dischargedDoctorId],
+          title: `IPD Patient Discharged: ${patientName}`,
+          message: `${patientName} was discharged from Bed ${bed.bedNumber}.`,
+          priority: 'Normal',
+          actionUrl: '/doctor/patients'
+        });
+      }
+      notifySafe({
+        hospitalAdminId: tenantId,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Hospital IPD',
+        senderRole: req.user.role,
+        targetType: 'role',
+        targetRole: 'staff',
+        title: `IPD Discharge Ready for Billing (${bed.bedNumber})`,
+        message: `${patientName} discharged from Bed ${bed.bedNumber}${billingSummary ? ` (${billingSummary.billedDays} day(s) • ₹${billingSummary.totalCharge})` : ''}.`,
+        priority: 'Important',
+        actionUrl: '/staff/billing'
+      });
+    }
 
     res.status(200).json({
       success: true,

@@ -122,6 +122,16 @@ const userSchema = new mongoose.Schema(
         ref: 'LabTest'
       }
     ],
+    fcmTokens: {
+      type: [
+        {
+          token: { type: String, required: true, trim: true },
+          device: { type: String, trim: true, default: 'web' },
+          updatedAt: { type: Date, default: Date.now }
+        }
+      ],
+      default: []
+    },
     lastLogin: {
       type: Date
     }

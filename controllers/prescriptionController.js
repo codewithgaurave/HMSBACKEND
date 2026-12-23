@@ -4,6 +4,7 @@ const AuditLog = require('../models/AuditLog');
 const PatientProfile = require('../models/PatientProfile');
 const DoctorProfile = require('../models/DoctorProfile');
 const User = require('../models/User');
+const { notifySafe } = require('../utils/pushNotification');
 
 const computeAgeYears = (dob) => {
   if (!dob) return null;
@@ -160,6 +161,21 @@ exports.createPrescription = async (req, res, next) => {
       .populate('patient', 'name email phone');
 
     const [enriched] = await enrichPrescriptions([populated]);
+
+    if (tenantId) {
+      notifySafe({
+        hospitalAdminId: tenantId,
+        senderId: req.user.id,
+        senderName: populated?.doctor?.name || req.user.name || 'Doctor',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [patientId],
+        title: 'New E-Prescription Issued',
+        message: `${populated?.doctor?.name || 'Your Doctor'} issued a prescription for "${diagnosis}" (${medications.length} medicine(s)).`,
+        priority: 'Important',
+        actionUrl: '/patient/medical-records'
+      });
+    }
 
     res.status(201).json({
       success: true,

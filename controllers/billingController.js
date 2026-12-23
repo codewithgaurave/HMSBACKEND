@@ -11,6 +11,7 @@ const SurgerySchedule = require('../models/SurgerySchedule');
 const AmbulanceTrip = require('../models/AmbulanceTrip');
 const InsuranceClaim = require('../models/InsuranceClaim');
 const AuditLog = require('../models/AuditLog');
+const { sendPanelNotification } = require('../utils/pushNotification');
 const mongoose = require('mongoose');
 
 const getTenantAdminId = (user) => (user.role === 'admin' ? user.id : user.hospitalAdmin || user.createdBy || null);
@@ -500,6 +501,18 @@ exports.createInvoice = async (req, res, next) => {
     });
 
     res.status(201).json({ success: true, message: 'Invoice generated.', invoice });
+    sendPanelNotification({
+      hospitalAdminId: tenantId,
+      senderId: req.user.id,
+      senderName: actorName,
+      senderRole: actorRole,
+      targetType: 'user',
+      recipientIds: [patientId],
+      title: `New Hospital Invoice (${invoice.invoiceNumber})`,
+      message: `Invoice ${invoice.invoiceNumber} for ₹${invoice.amount.toLocaleString('en-IN')} (${invoice.category}) generated. Status: ${invoice.status}.`,
+      priority: 'Normal',
+      actionUrl: '/patient/billing'
+    }).catch(() => {});
   } catch (error) {
     next(error);
   }
@@ -651,6 +664,18 @@ exports.recordPayment = async (req, res, next) => {
     });
 
     res.status(200).json({ success: true, message: 'Payment recorded.', invoice: updated });
+    sendPanelNotification({
+      hospitalAdminId: updated.hospitalAdmin,
+      senderId: req.user.id,
+      senderName: actor?.name || 'Billing Desk',
+      senderRole: actor?.role || req.user.role,
+      targetType: 'user',
+      recipientIds: [updated.patient],
+      title: `Payment Received (${updated.invoiceNumber})`,
+      message: `₹${roundedPayment.toLocaleString('en-IN')} payment via ${paymentMethod} recorded for Invoice ${updated.invoiceNumber}. Status: ${updated.status}.`,
+      priority: 'Normal',
+      actionUrl: '/patient/billing'
+    }).catch(() => {});
   } catch (error) {
     next(error);
   }
@@ -747,6 +772,19 @@ exports.refundInvoice = async (req, res, next) => {
       targetId: invoice._id.toString(),
       details: { invoiceNumber: invoice.invoiceNumber, amount: roundedRefund, paymentMethod, reason }
     });
+
+    sendPanelNotification({
+      hospitalAdminId: updated.hospitalAdmin,
+      senderId: req.user.id,
+      senderName: actor?.name || 'Billing Desk',
+      senderRole: actor?.role || req.user.role,
+      targetType: 'user',
+      recipientIds: [updated.patient],
+      title: 'Billing Refund Processed',
+      message: `A refund of ₹${roundedRefund.toLocaleString('en-IN')} (${paymentMethod}) has been processed for invoice ${updated.invoiceNumber}.`,
+      priority: 'Important',
+      actionUrl: '/patient/billing'
+    }).catch(() => {});
 
     res.status(200).json({ success: true, message: 'Refund recorded.', invoice: updated });
   } catch (error) {

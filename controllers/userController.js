@@ -6,6 +6,7 @@ const DoctorProfile = require('../models/DoctorProfile');
 const PatientProfile = require('../models/PatientProfile');
 const LabTest = require('../models/LabTest');
 const AuditLog = require('../models/AuditLog');
+const { notifySafe } = require('../utils/pushNotification');
 
 const resolveLabScopeForTenant = async ({ categories, testIds, tenantId }) => {
   const cleanCategories = Array.isArray(categories)
@@ -404,6 +405,60 @@ exports.createUser = async (req, res, next) => {
       details: { role: user.role, email: user.email }
     });
 
+    const resolvedTenantId = user.hospitalAdmin || (user.role === 'admin' ? user._id : (req.user.role === 'admin' ? req.user.id : null));
+    if (resolvedTenantId) {
+      const roleDashboardMap = {
+        admin: '/admin/dashboard',
+        doctor: '/doctor/dashboard',
+        patient: '/patient/dashboard',
+        nurse: '/nurse/dashboard',
+        lab: '/lab/dashboard',
+        radiologist: '/radiology/dashboard',
+        driver: '/driver/dashboard',
+        staff: '/staff/dashboard'
+      };
+      notifySafe({
+        hospitalAdminId: resolvedTenantId,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Hospital Admin',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [user._id],
+        title: `Welcome! ${role.charAt(0).toUpperCase() + role.slice(1)} Account Activated`,
+        message: `Your HMS ${role} account (${user.email}) has been created and is ready to use.`,
+        priority: 'Normal',
+        actionUrl: roleDashboardMap[role] || '/'
+      });
+
+      if (req.user.role === 'staff' && role === 'patient') {
+        notifySafe({
+          hospitalAdminId: resolvedTenantId,
+          senderId: req.user.id,
+          senderName: req.user.name || 'Counter Staff',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [resolvedTenantId],
+          title: 'New Patient Registered',
+          message: `${req.user.name || 'Staff'} registered a new patient: ${user.name}.`,
+          priority: 'Normal',
+          actionUrl: '/admin/patients'
+        });
+      } else if (req.user.role === 'admin' && ['patient', 'driver'].includes(role)) {
+        notifySafe({
+          hospitalAdminId: resolvedTenantId,
+          senderId: req.user.id,
+          senderName: req.user.name || 'Hospital Admin',
+          senderRole: req.user.role,
+          targetType: 'role',
+          targetRole: 'staff',
+          title: role === 'driver' ? 'New Ambulance Driver Added' : 'New Patient Registered',
+          message: `${user.name} (${role}) has been registered in your hospital.`,
+          priority: 'Normal',
+          actionUrl: role === 'driver' ? '/staff/dashboard' : '/staff/patients'
+        });
+      }
+    }
+
     res.status(201).json({
       success: true,
       message: `User with role '${role}' created successfully.`,
@@ -633,6 +688,22 @@ exports.adminResetPassword = async (req, res, next) => {
       details: { email: user.email, name: user.name, role: user.role }
     });
 
+    const resetTenantId = user.hospitalAdmin || (user.role === 'admin' ? user._id : (req.user.role === 'admin' ? req.user.id : null));
+    if (resetTenantId && user.role !== 'superadmin' && user._id.toString() !== req.user.id) {
+      notifySafe({
+        hospitalAdminId: resetTenantId,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Administrator',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [user._id],
+        title: 'Account Password Reset',
+        message: `Your account password was reset by ${req.user.name || 'Administrator'}. Please use your new password on next login.`,
+        priority: 'Important',
+        actionUrl: `/${user.role === 'radiologist' ? 'radiology' : user.role}/profile`
+      });
+    }
+
     res.status(200).json({
       success: true,
       message: `Password for ${user.name} (${user.role}) has been reset successfully.`
@@ -685,6 +756,24 @@ exports.toggleUserStatus = async (req, res, next) => {
     }
     await user.save();
 
+    if (user.status === 'active') {
+      const toggleTenantId = user.hospitalAdmin || (user.role === 'admin' ? user._id : (req.user.role === 'admin' ? req.user.id : null));
+      if (toggleTenantId) {
+        notifySafe({
+          hospitalAdminId: toggleTenantId,
+          senderId: req.user.id,
+          senderName: req.user.name || 'Administrator',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [user._id],
+          title: 'Account Reactivated',
+          message: `Your HMS ${user.role} account has been reactivated.`,
+          priority: 'Important',
+          actionUrl: '/login'
+        });
+      }
+    }
+
     res.status(200).json({
       success: true,
       message: `User status changed to ${user.status}.`,
@@ -722,6 +811,21 @@ exports.blockAdmin = async (req, res, next) => {
     }
 
     await user.save();
+
+    if (unblock) {
+      notifySafe({
+        hospitalAdminId: user._id,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Super Administrator',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [user._id],
+        title: 'Hospital Admin Account Unblocked',
+        message: 'Your hospital administrator account has been unblocked and restored by Super Administrator.',
+        priority: 'Important',
+        actionUrl: '/admin/dashboard'
+      });
+    }
 
     await AuditLog.create({
       action: unblock ? 'SUPERADMIN_UNBLOCKED_ADMIN' : 'SUPERADMIN_BLOCKED_ADMIN',

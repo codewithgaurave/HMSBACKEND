@@ -7,6 +7,7 @@ const AuditLog = require('../models/AuditLog');
 const mongoose = require('mongoose');
 const Appointment = require('../models/Appointment');
 const { getNurseAssignments } = require('../utils/nursingAssignments');
+const { notifySafe } = require('../utils/pushNotification');
 
 const getTenantAdminId = (user) => (user.role === 'admin' ? user.id : user.hospitalAdmin || user.createdBy || null);
 
@@ -356,6 +357,20 @@ exports.createDutyRoster = async (req, res, next) => {
       hospitalAdmin: tenantId,
       createdBy: req.user.id
     });
+
+    notifySafe({
+      hospitalAdminId: tenantId,
+      senderId: req.user.id,
+      senderName: req.user.name || 'Nursing Admin',
+      senderRole: req.user.role,
+      targetType: 'user',
+      recipientIds: [nurse._id],
+      title: `Duty Roster Assigned: ${roster.ward}`,
+      message: `${roster.shift} shift scheduled on ${date.toLocaleDateString('en-IN')} for ${roster.ward} ward.`,
+      priority: 'Important',
+      actionUrl: '/nurse/roster'
+    });
+
     res.status(201).json({ success: true, message: 'Duty roster added.', roster });
   } catch (error) {
     if (error?.code === 11000) return res.status(400).json({ success: false, message: 'This nurse already has a roster entry for the same shift and date.' });
@@ -395,6 +410,20 @@ exports.updateDutyRoster = async (req, res, next) => {
     }
     if (req.body.handoverNotes !== undefined) roster.handoverNotes = String(req.body.handoverNotes).trim().slice(0, 1000);
     await roster.save();
+    if (roster.hospitalAdmin && req.body.status && req.user.id !== roster.nurse.toString()) {
+      notifySafe({
+        hospitalAdminId: roster.hospitalAdmin,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Nursing Admin',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [roster.nurse],
+        title: `Duty Roster Updated (${roster.status})`,
+        message: `Your ${roster.shift} shift for ${roster.ward} ward was marked ${roster.status}.`,
+        priority: 'Normal',
+        actionUrl: '/nurse/roster'
+      });
+    }
     res.status(200).json({ success: true, message: 'Duty roster updated.', roster });
   } catch (error) {
     next(error);

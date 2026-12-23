@@ -1,4 +1,5 @@
 const EmergencyCase = require('../models/EmergencyCase');
+const { notifySafe } = require('../utils/pushNotification');
 
 const getTenantAdminId = (user) => (user.role === 'admin' ? user.id : user.hospitalAdmin || user.createdBy || null);
 
@@ -62,6 +63,48 @@ exports.createEmergencyCase = async (req, res, next) => {
       createdBy: req.user.id
     });
 
+    if (tenantId) {
+      if (assignedDoctor) {
+        notifySafe({
+          hospitalAdminId: tenantId,
+          senderId: req.user.id,
+          senderName: req.user.name || 'Emergency Triage',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [assignedDoctor],
+          title: `ER ${newCase.triageLevel} Case Assigned`,
+          message: `${newCase.caseNumber}: ${newCase.patientName} — ${newCase.chiefComplaint}`,
+          priority: 'Urgent',
+          actionUrl: '/doctor/dashboard'
+        });
+      } else {
+        notifySafe({
+          hospitalAdminId: tenantId,
+          senderId: req.user.id,
+          senderName: req.user.name || 'Emergency Triage',
+          senderRole: req.user.role,
+          targetType: 'role',
+          targetRole: 'doctor',
+          title: `Emergency Triage Alert (${newCase.triageLevel})`,
+          message: `${newCase.caseNumber}: ${newCase.patientName} — ${newCase.chiefComplaint}`,
+          priority: 'Urgent',
+          actionUrl: '/doctor/dashboard'
+        });
+      }
+      notifySafe({
+        hospitalAdminId: tenantId,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Emergency Triage',
+        senderRole: req.user.role,
+        targetType: 'role',
+        targetRole: 'nurse',
+        title: `ER Triage Alert (${newCase.triageLevel})`,
+        message: `${newCase.caseNumber}: ${newCase.patientName} — ${newCase.chiefComplaint}`,
+        priority: 'Urgent',
+        actionUrl: '/nurse/care'
+      });
+    }
+
     res.status(201).json({ success: true, message: 'Emergency case registered.', case: newCase });
   } catch (error) {
     next(error);
@@ -77,12 +120,29 @@ exports.updateEmergencyCase = async (req, res, next) => {
       return res.status(403).json({ success: false, message: 'Access denied for this hospital tenant.' });
     }
 
+    const prevAssignedDoctor = erCase.assignedDoctor ? erCase.assignedDoctor.toString() : null;
     const fields = ['triageLevel', 'status', 'assignedDoctor', 'vitals', 'notes'];
     fields.forEach((f) => {
       if (req.body[f] !== undefined) erCase[f] = req.body[f];
     });
 
     await erCase.save();
+
+    if (erCase.hospitalAdmin && req.body.assignedDoctor && req.body.assignedDoctor.toString() !== prevAssignedDoctor) {
+      notifySafe({
+        hospitalAdminId: erCase.hospitalAdmin,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Emergency Triage',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [req.body.assignedDoctor],
+        title: `ER ${erCase.triageLevel} Case Assigned`,
+        message: `${erCase.caseNumber}: ${erCase.patientName} — ${erCase.chiefComplaint}`,
+        priority: 'Urgent',
+        actionUrl: '/doctor/dashboard'
+      });
+    }
+
     res.status(200).json({ success: true, message: 'Emergency case updated.', case: erCase });
   } catch (error) {
     next(error);

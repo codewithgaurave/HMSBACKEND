@@ -3,6 +3,7 @@ const InventoryTransaction = require('../models/InventoryTransaction');
 const AccountEntry = require('../models/AccountEntry');
 const AuditLog = require('../models/AuditLog');
 const User = require('../models/User');
+const { notifySafe } = require('../utils/pushNotification');
 
 const CATEGORIES = ['Equipment', 'Furniture', 'Consumables', 'Medicine', 'Surgical', 'Reagents'];
 const UNITS = ['Pcs', 'Box', 'Strip', 'Vial', 'Bottle', 'Pack', 'Set', 'Kit', 'Litre', 'Kg'];
@@ -477,6 +478,21 @@ exports.recordStockTransaction = async (req, res, next) => {
         expenseRecorded: expenseEntry ? expenseEntry.amount : 0
       }
     });
+
+    if (item.hospitalAdmin && ['Low Stock', 'Out of Stock', 'Expired'].includes(item.status)) {
+      notifySafe({
+        hospitalAdminId: item.hospitalAdmin,
+        senderId: req.user.id,
+        senderName: actor?.name || 'Store System',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [item.hospitalAdmin],
+        title: `Inventory Alert: ${item.status} — ${item.name}`,
+        message: `${item.name} (${item.itemCode}) is now "${item.status}" with ${item.quantity} ${item.unit || 'Pcs'} remaining (Reorder level: ${item.reorderLevel}).`,
+        priority: item.status === 'Out of Stock' ? 'Urgent' : 'Important',
+        actionUrl: '/admin/inventory'
+      });
+    }
 
     res.status(200).json({
       success: true,

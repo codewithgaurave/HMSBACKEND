@@ -1,6 +1,7 @@
 const BloodUnit = require('../models/BloodUnit');
 const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
+const { sendPanelNotification } = require('../utils/pushNotification');
 const mongoose = require('mongoose');
 
 const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
@@ -367,6 +368,21 @@ exports.createBloodUnit = async (req, res, next) => {
       }
     });
 
+    if (initialStatus === 'Discarded' && req.user.role !== 'admin') {
+      sendPanelNotification({
+        hospitalAdminId: tenantId,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Blood Bank Lab',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [tenantId],
+        title: `Reactive Blood Unit Auto-Discarded (${bloodGroup})`,
+        message: `${createdUnits.length} unit(s) from donor ${donorName.trim()} marked Reactive / Discarded automatically.`,
+        priority: 'Urgent',
+        actionUrl: '/admin/blood-bank'
+      }).catch(() => {});
+    }
+
     res.status(201).json({
       success: true,
       message:
@@ -581,6 +597,35 @@ exports.updateBloodUnit = async (req, res, next) => {
         .populate('issuedToPatient', 'name email phone')
         .populate('requestedByDoctor', 'name email');
 
+      if (splitUnit.issuedToPatient && ['Reserved', 'Issued'].includes(splitUnit.status)) {
+        sendPanelNotification({
+          hospitalAdminId: splitUnit.hospitalAdmin,
+          senderId: req.user.id,
+          senderName: req.user.name || 'Hospital Blood Bank',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [splitUnit.issuedToPatient],
+          title: `Blood Unit ${splitUnit.status} (${splitUnit.bloodGroup})`,
+          message: `Blood bag ${splitUnit.bagNumber} (${splitUnit.bloodGroup} ${splitUnit.componentType}) has been ${splitUnit.status.toLowerCase()} for your treatment.`,
+          priority: 'Important',
+          actionUrl: '/patient/blood-bank'
+        }).catch(() => {});
+      }
+      if (splitUnit.requestedByDoctor && ['Reserved', 'Issued'].includes(splitUnit.status)) {
+        sendPanelNotification({
+          hospitalAdminId: splitUnit.hospitalAdmin,
+          senderId: req.user.id,
+          senderName: req.user.name || 'Hospital Blood Bank',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [splitUnit.requestedByDoctor],
+          title: `Blood Unit ${splitUnit.status}: ${splitUnit.bloodGroup}`,
+          message: `Bag ${splitUnit.bagNumber} ${splitUnit.status.toLowerCase()} for ${splitUnit.issuedToPatientName || 'patient'}.`,
+          priority: 'Normal',
+          actionUrl: '/doctor/blood-bank'
+        }).catch(() => {});
+      }
+
       return res.status(200).json({
         success: true,
         message: `1 unit split from bulk bag ${unit.bagNumber} (${unit.units} unit(s) remaining) and marked ${splitUnit.status}.`,
@@ -646,6 +691,35 @@ exports.updateBloodUnit = async (req, res, next) => {
     }
 
     await unit.save();
+
+    if (unit.issuedToPatient && ['Reserved', 'Issued'].includes(unit.status)) {
+      sendPanelNotification({
+        hospitalAdminId: unit.hospitalAdmin,
+        senderId: req.user.id,
+        senderName: 'Hospital Blood Bank',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [unit.issuedToPatient],
+        title: `Blood Unit ${unit.status} (${unit.bloodGroup})`,
+        message: `Blood bag ${unit.bagNumber} (${unit.bloodGroup} ${unit.componentType}) has been ${unit.status.toLowerCase()} for your treatment.`,
+        priority: 'Important',
+        actionUrl: '/patient/blood-bank'
+      }).catch(() => {});
+    }
+    if (unit.requestedByDoctor && ['Reserved', 'Issued'].includes(unit.status)) {
+      sendPanelNotification({
+        hospitalAdminId: unit.hospitalAdmin,
+        senderId: req.user.id,
+        senderName: 'Hospital Blood Bank',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [unit.requestedByDoctor],
+        title: `Blood Unit ${unit.status} (${unit.bloodGroup})`,
+        message: `Bag ${unit.bagNumber} (${unit.bloodGroup} ${unit.componentType}) ${unit.status.toLowerCase()} for ${unit.issuedToPatientName || 'patient'}.`,
+        priority: 'Normal',
+        actionUrl: '/doctor/blood-bank'
+      }).catch(() => {});
+    }
 
     await AuditLog.create({
       action: `BLOOD_UNIT_${unit.status.toUpperCase()}`,

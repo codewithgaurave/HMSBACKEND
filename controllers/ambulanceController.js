@@ -3,6 +3,7 @@ const AmbulanceTrip = require('../models/AmbulanceTrip');
 const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
 const mongoose = require('mongoose');
+const { notifySafe } = require('../utils/pushNotification');
 
 const getTenantAdminId = (user) => (user.role === 'admin' ? user.id : user.hospitalAdmin || user.createdBy || null);
 const escapeRegex = (value = '') => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -158,6 +159,20 @@ exports.createAmbulance = async (req, res, next) => {
     });
 
     const vehicle = await Ambulance.findById(created._id).populate('defaultDriver', 'name phone email status');
+    if (driver && tenantId) {
+      notifySafe({
+        hospitalAdminId: tenantId,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Fleet Manager',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [driver._id],
+        title: `Ambulance Assigned: ${created.vehicleNumber}`,
+        message: `You have been assigned to ${created.vehicleName} (${created.ambulanceType}).`,
+        priority: 'Normal',
+        actionUrl: '/driver/vehicle'
+      });
+    }
     res.status(201).json({ success: true, message: 'Ambulance added to fleet.', vehicle });
   } catch (error) {
     if (error.code === 11000) {
@@ -301,6 +316,20 @@ exports.updateDriverVehicleStatus = async (req, res, next) => {
     });
 
     const populated = await Ambulance.findById(vehicle._id).populate('defaultDriver', 'name phone email status');
+    if (status !== undefined) {
+      notifySafe({
+        hospitalAdminId: tenantId,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Ambulance Driver',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [tenantId],
+        title: `Ambulance Status: ${vehicle.vehicleNumber} (${vehicle.status})`,
+        message: `Driver ${req.user.name || ''} marked ${vehicle.vehicleNumber} as ${vehicle.status}.${vehicle.notes ? ` Note: ${vehicle.notes}` : ''}`,
+        priority: vehicle.status === 'Maintenance' ? 'Important' : 'Normal',
+        actionUrl: '/admin/ambulance'
+      });
+    }
     res.status(200).json({ success: true, message: 'Assigned ambulance updated.', vehicle: populated });
   } catch (error) {
     next(error);
@@ -454,6 +483,35 @@ exports.createAmbulanceTrip = async (req, res, next) => {
       { $set: { status: 'On Trip' } }
     );
 
+    if (assignedDriver) {
+      notifySafe({
+        hospitalAdminId: tenantId,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Ambulance Dispatch',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [assignedDriver._id],
+        title: `Ambulance Dispatched: ${resolvedVehicleNumber}`,
+        message: `${trip.tripCode}: Pickup from ${trip.pickupLocation} -> Drop: ${trip.dropLocation}${resolvedPatientName ? ` (Patient: ${resolvedPatientName})` : ''}.`,
+        priority: 'Urgent',
+        actionUrl: '/driver/trips'
+      });
+    }
+    if (resolvedPatientId) {
+      notifySafe({
+        hospitalAdminId: tenantId,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Ambulance Dispatch',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [resolvedPatientId],
+        title: `Ambulance Dispatched (${resolvedVehicleNumber})`,
+        message: `Driver ${resolvedDriverName}${resolvedDriverPhone ? ` (${resolvedDriverPhone})` : ''} is on the way to ${trip.pickupLocation}.`,
+        priority: 'Urgent',
+        actionUrl: '/patient/notifications'
+      });
+    }
+
     res.status(201).json({ success: true, message: 'Ambulance dispatched.', trip });
   } catch (error) {
     next(error);
@@ -519,6 +577,37 @@ exports.updateAmbulanceTrip = async (req, res, next) => {
         },
         { $set: { status: 'On Trip' } }
       );
+    }
+
+    if (req.body.status && trip.hospitalAdmin) {
+      if (trip.status === 'Completed') {
+        notifySafe({
+          hospitalAdminId: trip.hospitalAdmin,
+          senderId: req.user.id,
+          senderName: req.user.name || trip.driverName || 'Driver',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [trip.hospitalAdmin],
+          title: `Ambulance Trip Completed (${trip.tripCode})`,
+          message: `${trip.vehicleNumber} (${trip.driverName}) completed trip to ${trip.dropLocation}.`,
+          priority: 'Normal',
+          actionUrl: '/admin/ambulance'
+        });
+      }
+      if (trip.patient) {
+        notifySafe({
+          hospitalAdminId: trip.hospitalAdmin,
+          senderId: req.user.id,
+          senderName: trip.driverName || 'Ambulance Team',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [trip.patient],
+          title: `Ambulance Trip ${trip.status}`,
+          message: `Trip ${trip.tripCode} (${trip.vehicleNumber}) is now ${trip.status}.`,
+          priority: 'Normal',
+          actionUrl: '/patient/notifications'
+        });
+      }
     }
 
     res.status(200).json({ success: true, message: 'Trip updated.', trip });

@@ -5,6 +5,7 @@ const AuditLog = require('../models/AuditLog');
 const mongoose = require('mongoose');
 const path = require('path');
 const fs = require('fs');
+const { notifySafe } = require('../utils/pushNotification');
 
 const DEFAULT_MODALITY_RATES = {
   'X-Ray': 500,
@@ -342,6 +343,32 @@ exports.createRadiologyOrder = async (req, res, next) => {
       .populate('doctor', 'name email')
       .populate('radiologyTest', 'scanName scanCode modality price');
 
+    notifySafe({
+      hospitalAdminId: tenantId,
+      senderId: req.user.id,
+      senderName: req.user.name || 'Doctor/Admin',
+      senderRole: req.user.role,
+      targetType: 'role',
+      targetRole: 'radiologist',
+      title: `New ${resolvedModality} Scan Order (${order.priority})`,
+      message: `${order.orderNumber}: ${resolvedScanName || resolvedBodyPart} for ${populated?.patient?.name || 'Patient'}.`,
+      priority: ['Urgent', 'Stat'].includes(order.priority) ? 'Urgent' : 'Important',
+      actionUrl: '/radiology/orders'
+    });
+
+    notifySafe({
+      hospitalAdminId: tenantId,
+      senderId: req.user.id,
+      senderName: req.user.name || 'Hospital Radiology',
+      senderRole: req.user.role,
+      targetType: 'user',
+      recipientIds: [patientId],
+      title: 'Radiology Scan Ordered',
+      message: `${resolvedModality}${resolvedScanName ? ` (${resolvedScanName})` : ''} scan (${order.orderNumber}) has been ordered.`,
+      priority: 'Normal',
+      actionUrl: '/patient/radiology'
+    });
+
     res.status(201).json({ success: true, message: 'Radiology scan ordered.', order: populated });
   } catch (error) {
     next(error);
@@ -422,6 +449,36 @@ exports.updateRadiologyOrder = async (req, res, next) => {
       .populate('radiologyTest', 'scanName scanCode modality price')
       .populate('performedBy', 'name email');
 
+    if (status && order.hospitalAdmin) {
+      notifySafe({
+        hospitalAdminId: order.hospitalAdmin,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Radiology Desk',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [order.patient],
+        title: `Radiology Scan ${status}`,
+        message: `Your ${order.modality} order (${order.orderNumber}) status is now ${status}.`,
+        priority: ['Completed', 'Published', 'Cancelled'].includes(status) ? 'Important' : 'Normal',
+        actionUrl: '/patient/radiology'
+      });
+
+      if (['Completed', 'Published'].includes(status) && order.doctor) {
+        notifySafe({
+          hospitalAdminId: order.hospitalAdmin,
+          senderId: req.user.id,
+          senderName: req.user.name || 'Radiology Desk',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [order.doctor],
+          title: `Radiology Findings ${status}`,
+          message: `${order.modality} report (${order.orderNumber}) for ${populated?.patient?.name || 'Patient'} is ${status.toLowerCase()}.`,
+          priority: 'Important',
+          actionUrl: '/doctor/radiology'
+        });
+      }
+    }
+
     res.status(200).json({ success: true, message: 'Radiology order updated.', order: populated });
   } catch (error) {
     next(error);
@@ -492,6 +549,36 @@ exports.uploadRadiologyReport = async (req, res, next) => {
       .populate('doctor', 'name email')
       .populate('radiologyTest', 'scanName scanCode modality price')
       .populate('performedBy', 'name email');
+
+    if (order.hospitalAdmin) {
+      notifySafe({
+        hospitalAdminId: order.hospitalAdmin,
+        senderId: req.user.id,
+        senderName: req.user.name || 'Radiology Desk',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [order.patient],
+        title: 'Radiology Report Uploaded',
+        message: `Your ${order.modality}${order.scanName ? ` (${order.scanName})` : ''} scan report (${order.orderNumber}) has been uploaded.`,
+        priority: 'Important',
+        actionUrl: '/patient/radiology'
+      });
+
+      if (order.doctor) {
+        notifySafe({
+          hospitalAdminId: order.hospitalAdmin,
+          senderId: req.user.id,
+          senderName: req.user.name || 'Radiology Desk',
+          senderRole: req.user.role,
+          targetType: 'user',
+          recipientIds: [order.doctor],
+          title: 'Radiology Scan Report Ready',
+          message: `Scan report uploaded for ${populated?.patient?.name || 'Patient'} (${order.orderNumber} — ${order.modality}).`,
+          priority: 'Important',
+          actionUrl: '/doctor/radiology'
+        });
+      }
+    }
 
     res.status(200).json({ success: true, message: 'Radiology report uploaded successfully.', order: populated });
   } catch (error) {

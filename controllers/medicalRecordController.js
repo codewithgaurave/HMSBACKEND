@@ -1,6 +1,7 @@
 const MedicalRecord = require('../models/MedicalRecord');
 const Appointment = require('../models/Appointment');
 const AuditLog = require('../models/AuditLog');
+const { notifySafe } = require('../utils/pushNotification');
 
 // @desc    Add clinical medical record / Consultation Record
 // @route   POST /api/medical-records
@@ -164,6 +165,21 @@ exports.createRecord = async (req, res, next) => {
     const populated = await MedicalRecord.findById(record._id)
       .populate('doctor', 'name email phone')
       .populate('patient', 'name email phone');
+
+    if (record.hospitalAdmin) {
+      notifySafe({
+        hospitalAdminId: record.hospitalAdmin,
+        senderId: req.user.id,
+        senderName: populated?.doctor?.name || req.user.name || 'Doctor',
+        senderRole: req.user.role,
+        targetType: 'user',
+        recipientIds: [patientId],
+        title: `New ${record.recordType || 'Medical Record'} Added`,
+        message: `"${record.title}" has been added to your medical records.`,
+        priority: 'Normal',
+        actionUrl: '/patient/medical-records'
+      });
+    }
 
     res.status(201).json({
       success: true,
